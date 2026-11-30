@@ -144,10 +144,23 @@ if [ "$sessions_left" != "0" ]; then
     reopen "$pgdb"
     fail "the old connections did not end within 30 seconds. Nothing was changed in the running database"
 fi
-if ! psql_db -d postgres -c "ALTER DATABASE \"$pgdb\" RENAME TO \"$old\""; then
+# a TimescaleDB background worker can connect again between that check and the rename, since it is not held back by
+# ALLOW_CONNECTIONS. Only that refusal is tried again, after ending the sessions once more; any other error stops here
+rename_tries=0
+while ! rename_error="$(psql_db -d postgres -c "ALTER DATABASE \"$pgdb\" RENAME TO \"$old\"" 2>&1 > /dev/null)"; do
+    rename_tries=$((rename_tries + 1))
+    case "$rename_error" in
+        *"is being accessed by other users"*)
+            if [ "$rename_tries" -lt 20 ]; then
+                psql_db -d postgres -c "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '$pgdb' AND pid <> pg_backend_pid()" > /dev/null 2>&1 || true
+                sleep 0.5
+                continue
+            fi ;;
+    esac
+    printf '%s\n' "$rename_error" >&2
     reopen "$pgdb"
     fail "could not set the old database aside"
-fi
+done
 if ! psql_db -d postgres -c "ALTER DATABASE \"$newdb\" RENAME TO \"$pgdb\""; then
     psql_db -d postgres -c "ALTER DATABASE \"$old\" RENAME TO \"$pgdb\"" || true
     reopen "$pgdb"
