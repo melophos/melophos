@@ -31,7 +31,7 @@ if [ -n "${FAIL_AT:-}" ]; then
             n="$(cat "$FAIL_COUNT" 2> /dev/null || echo 0)"
             n=$((n + 1))
             echo "$n" > "$FAIL_COUNT"
-            if [ "$n" -eq "${FAIL_NTH:-1}" ] || { [ -n "${FAIL_FROM:-}" ] && [ "$n" -ge "${FAIL_NTH:-1}" ]; }; then echo "injected failure at: $FAIL_AT" >&2; exit 1; fi ;;
+            if [ "$n" -eq "${FAIL_NTH:-1}" ] || { [ -n "${FAIL_FROM:-}" ] && [ "$n" -ge "${FAIL_NTH:-1}" ]; }; then echo "${FAIL_MESSAGE:-injected failure at: $FAIL_AT}" >&2; exit 1; fi ;;
     esac
 fi
 # this test has no server or worker image. The stand-in says they are running so that the restore stops them and has
@@ -628,6 +628,41 @@ def test_the_safety_backup_of_a_restore_can_be_encrypted_too(fresh, age_key):
     assert list((fresh.dir / "backups").glob("pre-restore-melophos-*.dump.age")) and not list(
         (fresh.dir / "backups").glob("pre-restore-melophos-*.dump")
     )
+
+
+def test_a_session_that_comes_back_before_the_switch_is_cleared_and_the_rename_tried_again(fresh):
+    # a TimescaleDB background worker can reconnect between the last check and the rename (issue #129)
+    base = backup(fresh)
+    done = fresh.script(
+        "restore.sh",
+        str(base.relative_to(fresh.dir)),
+        answer="yes\n",
+        FAIL_AT='RENAME TO "melophos_replaced_',
+        FAIL_NTH="1",
+        FAIL_MESSAGE='ERROR:  database "melophos" is being accessed by other users',
+    )
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "restored" in done.stdout
+
+
+def test_a_database_that_stays_busy_is_left_as_it_was(fresh):
+    base = backup(fresh)
+    fresh.sql("INSERT INTO marker VALUES ('later')")
+    before = fresh.state()
+    done = fresh.script(
+        "restore.sh",
+        str(base.relative_to(fresh.dir)),
+        answer="yes\n",
+        FAIL_AT='RENAME TO "melophos_replaced_',
+        FAIL_FROM="1",
+        FAIL_MESSAGE='ERROR:  database "melophos" is being accessed by other users',
+    )
+    assert done.returncode != 0 and "could not set the old database aside" in done.stderr, (
+        done.stdout + done.stderr
+    )
+    assert "being accessed by other users" in done.stderr
+    assert fresh.state() == before
+    assert not any("_restore_" in n or "_replaced_" in n for n in fresh.databases())
 
 
 @needs_age
