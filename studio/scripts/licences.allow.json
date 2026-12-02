@@ -10,11 +10,6 @@
     "reason": "Permissive licence, compatible with AGPL-3.0-or-later. Pulled in by the test tooling and never shipped to users"
   },
   {
-    "package": "chownr",
-    "licence": "BlueOak-1.0.0",
-    "reason": "Permissive licence, compatible with AGPL-3.0-or-later. Pulled in by the test tooling and never shipped to users"
-  },
-  {
     "package": "common-ancestor-path",
     "licence": "BlueOak-1.0.0",
     "reason": "Permissive licence, compatible with AGPL-3.0-or-later. Pulled in by the test tooling and never shipped to users"
@@ -88,11 +83,6 @@
     "package": "tslib",
     "licence": "0BSD",
     "reason": "Permissive licence with no conditions. Pulled in by build tooling and never shipped to users"
-  },
-  {
-    "package": "yallist",
-    "licence": "BlueOak-1.0.0",
-    "reason": "Permissive licence, compatible with AGPL-3.0-or-later. Pulled in by the test tooling and never shipped to users"
   },
   {
     "package": "@melophos/core",

@@ -39,11 +39,6 @@
     "reason": "Browser support data that Next.js reads while it builds. Build time only and never shipped to visitors"
   },
   {
-    "package": "chownr",
-    "licence": "BlueOak-1.0.0",
-    "reason": "Permissive licence compatible with AGPL-3.0-or-later. Build time only and never shipped to visitors"
-  },
-  {
     "package": "common-ancestor-path",
     "licence": "BlueOak-1.0.0",
     "reason": "Permissive licence compatible with AGPL-3.0-or-later. Build time only and never shipped to visitors"
@@ -116,11 +111,6 @@
   {
     "package": "tslib",
     "licence": "0BSD",
-    "reason": "Permissive licence compatible with AGPL-3.0-or-later. Build time only and never shipped to visitors"
-  },
-  {
-    "package": "yallist",
-    "licence": "BlueOak-1.0.0",
     "reason": "Permissive licence compatible with AGPL-3.0-or-later. Build time only and never shipped to visitors"
   }
 ]
