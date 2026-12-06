@@ -38,5 +38,9 @@ The hub reads notes from the instrument, drives the light bars and talks to the 
 | --- | --- |
 | ![The hub board from above](../images/hub-rev-a-top.png) | ![The underside of the hub board](../images/hub-rev-a-bottom.png) |
 | Top | Underside |
+| ![The hub board from the other side](../images/hub-rev-a-angle-back.png) | ![The hub board seen from its front edge](../images/hub-rev-a-front.png) |
+| From the other side | Front edge |
+| ![The underside of the hub board at an angle](../images/hub-rev-a-angle-under.png) | |
+| Underside, at an angle | |
 
 The draft bill of materials is [bom/hub-rev-a.csv](../bom/hub-rev-a.csv).
