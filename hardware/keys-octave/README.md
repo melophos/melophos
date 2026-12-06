@@ -34,3 +34,9 @@ The LED order along a bar is C, C sharp, D and so on up to B, matching the `per-
 | End C | End E to B |
 | ![The end bar for C to G](../images/light-bar-end-c-g-rev-a-angle.png) | |
 | End C to G | |
+| ![The octave bar from the other side](../images/light-bar-octave-rev-a-angle-back.png) | ![The octave bar seen from its front edge](../images/light-bar-octave-rev-a-front.png) |
+| Octave bar, from the other side | Octave bar, front edge |
+| ![The underside of the octave bar at an angle](../images/light-bar-octave-rev-a-angle-under.png) | |
+| Octave bar, underside at an angle | |
+
+Each end bar has the same six views in [`../images`](../images): `angle`, `angle-back`, `angle-under`, `top`, `front` and `bottom`.
