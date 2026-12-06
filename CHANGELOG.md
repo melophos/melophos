@@ -10,6 +10,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 - The pictures of the hub and the five light bars in `hardware/images/` show every part, with the makers' own shapes for the jack, the encoder, the feed headers and the LEDs. The hub and octave bar pages gain three more views: from the other side, from the front edge and the underside at an angle.
 
+### Security
+
+- The Lighthouse tooling in `site` and `studio` uses `chrome-launcher` 1.x, which drops an old `glob` with a published advisory. Nothing a user installs changes.
+
 ## [0.1.0] - 2026-11-27
 
 ### Added
