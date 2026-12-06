@@ -3,8 +3,7 @@ updates:
   - package-ecosystem: github-actions
     directory: /
     schedule:
-      interval: weekly
-      day: sunday
+      interval: monthly
       time: "18:00"
       timezone: Europe/London
     labels: [dependencies]
@@ -17,8 +16,7 @@ updates:
   - package-ecosystem: pip
     directories: [/server, /client, /discord, /core/python]
     schedule:
-      interval: weekly
-      day: sunday
+      interval: monthly
       time: "18:00"
       timezone: Europe/London
     labels: [dependencies]
@@ -31,8 +29,7 @@ updates:
   - package-ecosystem: npm
     directory: /studio
     schedule:
-      interval: weekly
-      day: sunday
+      interval: monthly
       time: "18:00"
       timezone: Europe/London
     labels: [dependencies, studio]
@@ -45,8 +42,7 @@ updates:
   - package-ecosystem: npm
     directory: /site
     schedule:
-      interval: weekly
-      day: sunday
+      interval: monthly
       time: "18:00"
       timezone: Europe/London
     labels: [dependencies]
@@ -59,8 +55,7 @@ updates:
   - package-ecosystem: npm
     directory: /discord/worker
     schedule:
-      interval: weekly
-      day: sunday
+      interval: monthly
       time: "18:00"
       timezone: Europe/London
     labels: [dependencies]
@@ -73,8 +68,7 @@ updates:
   - package-ecosystem: cargo
     directory: /core
     schedule:
-      interval: weekly
-      day: sunday
+      interval: monthly
       time: "18:00"
       timezone: Europe/London
     labels: [dependencies, core]
@@ -91,8 +85,7 @@ updates:
   - package-ecosystem: docker
     directory: /server
     schedule:
-      interval: weekly
-      day: sunday
+      interval: monthly
       time: "18:00"
       timezone: Europe/London
     labels: [dependencies, server]
@@ -113,8 +106,7 @@ updates:
   - package-ecosystem: docker
     directory: /server/deploy/mosquitto
     schedule:
-      interval: weekly
-      day: sunday
+      interval: monthly
       time: "18:00"
       timezone: Europe/London
     labels: [dependencies, server]
@@ -131,8 +123,7 @@ updates:
   - package-ecosystem: docker-compose
     directory: /server/deploy
     schedule:
-      interval: weekly
-      day: sunday
+      interval: monthly
       time: "18:00"
       timezone: Europe/London
     labels: [dependencies, server]
