@@ -6,7 +6,7 @@
 
 FROM scratch AS core
 
-FROM rust:1.100-slim-bookworm@sha256:e7e97f5b70b6b2ddad4aa07a235d2cf56863618ea254483aebf9e93fbac6f3bc AS engine
+FROM rust:1.100-slim-bookworm@sha256:47145dcd375f5f2a29b245a79009b5a341c6001cf42e9bff5f5e5ab9f4abf16a AS engine
 # python is pinned to the exact versions of this base image's Debian release. When Debian replaces one the build stops
 # here on purpose (the old version is gone from the mirror) and the numbers are moved forward by hand. The packages
 # these depend on are not pinned, only the base image's digest holds them
