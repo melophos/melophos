@@ -1,10 +1,10 @@
 #pragma once
 
-#define MELOPHOS_FIRMWARE_VERSION "0.1.0"
+#define MELOPHOS_FIRMWARE_VERSION "0.2.0"
 // the integer the update check compares: major x 10000 + minor x 100 + patch of the version above, so 0.1.0 is
 // 100, 0.1.1 is 101 and 1.2.3 is 10203. A plain decimal literal, because the image carries it as text for the
 // signing tool (MELOPHOS_VERSION_MARKER in lib/ota/ota.h). test_ota checks the two lines agree
-#define MELOPHOS_VERSION_NUMBER 100
+#define MELOPHOS_VERSION_NUMBER 200
 
 // pins for the ESP32-S3-WROOM-1 on the hub board rev A. The source is the board's module pin table, kept with
 // the board design and copied into test/data/hub-pins.md. test_pins compares this header with that copy line for line. Each board
