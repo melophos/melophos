@@ -27,4 +27,4 @@ A release is a signed annotated tag on a commit of `main` that CI has passed, na
 
 A workflow cannot defend itself against being edited at the tagged commit, so the tag ruleset, the protected `release` environment, the ruleset for `main` and the package visibility are repository settings rather than files.
 
-`publish-images.yml` ran three times for `v0.1.0`. The last run, on 27 November 2026, passed and created the draft release, which has not been published yet.
+`publish-images.yml` ran three times for `v0.1.0` and once for `v0.2.0`. Both releases were published on 22 December 2026.

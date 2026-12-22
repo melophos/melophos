@@ -11,7 +11,7 @@ The whole server stack runs with Docker Compose on any machine with Docker: a ho
 ## Install
 
 > [!NOTE]
-> The release workflow ran for the v0.1.0 tag on 25 and 27 November 2026. Its server and broker images for amd64 and arm64 can be pulled from the GitHub container registry without signing in. The v0.1.0 release is still a draft, so its install files are not published. Until a release is published use "Building the images yourself" below.
+> The latest release is [v0.2.0](https://github.com/melophos/melophos/releases/tag/v0.2.0), published on 22 December 2026. Its server and broker images for amd64 and arm64 can be pulled from the GitHub container registry without signing in and its install files are attached to the release. Nothing has run on a Raspberry Pi 5 yet.
 
 There are two layouts and this guide names both. **Installed from a release** puts everything in one folder (`~/melophos` unless you choose another) and you run `docker compose --env-file .env ...` inside it. **Built from a checkout** uses `server/deploy/` in the repository and `make up`, `make down` and `server/deploy/build-local.sh`.
 
