@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ## [Unreleased]
 
+### Changed
+
+- Server dependencies are locked to versions published up to 22 December 2026, which brings cryptography 51. The firmware tools pin moves with it.
+
+### Fixed
+
+- The hub bill of materials lists the level shifter fitted on the board, a 74HCT125 in SOIC-14, in line with the firmware docs (issue 190).
+
 ## [0.2.0] - 2026-12-22
 
 Everything here is checked by host tests, a test database and broker, fakes and browser tests. Nothing in it has run on a real hub, light bar, keyboard or third-party service yet.
