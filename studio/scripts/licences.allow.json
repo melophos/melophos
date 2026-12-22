@@ -55,11 +55,6 @@
     "reason": "Permissive licence, compatible with AGPL-3.0-or-later. Pulled in by the test tooling and never shipped to users"
   },
   {
-    "package": "sentry",
-    "licence": "Apache*",
-    "reason": "The package states Apache 2.0 in a non-SPDX form. Pulled in by Lighthouse CI and never shipped to users"
-  },
-  {
     "package": "spdx-exceptions",
     "licence": "CC-BY-3.0",
     "reason": "Data file of licence names read by the licence checker. Attribution licence on a build-time list, never shipped to users"
