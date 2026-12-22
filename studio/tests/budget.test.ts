@@ -64,15 +64,15 @@ describe("the README's measured figures", () => {
     expect(readmeFigure("no table here", "| WebAssembly module")).toBeNull();
   });
 
-  it("pass when each figure is within 0.1 kB of the build", () => {
+  it("pass when each figure is within 1 kB of the build", () => {
     const m = measured();
-    const problems = checkBudgets(m.dir, undefined, table(`${(m.index + 0.09).toFixed(2)} kB`, `${(m.wasm - 0.09).toFixed(2)} kB`));
+    const problems = checkBudgets(m.dir, undefined, table(`${(m.index + 0.99).toFixed(2)} kB`, `${(m.wasm - 0.99).toFixed(2)} kB`));
     expect(problems).toEqual([]);
   });
 
   it("fail a figure further off than that and name the budget", () => {
     const m = measured();
-    const problems = checkBudgets(m.dir, undefined, table(`${(m.index - 0.2).toFixed(2)} kB`, `${m.wasm.toFixed(2)} kB`));
+    const problems = checkBudgets(m.dir, undefined, table(`${(m.index - 1.2).toFixed(2)} kB`, `${m.wasm.toFixed(2)} kB`));
     expect(problems).toHaveLength(1);
     expect(problems[0]).toMatch(/index chunk.*the README says/);
   });

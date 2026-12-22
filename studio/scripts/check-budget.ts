@@ -22,9 +22,10 @@ export const BUDGETS: readonly Budget[] = [
 // kB as thousands of bytes, the unit vite prints
 export const gzipKb = (bytes: Uint8Array): number => gzipSync(bytes).length / 1000;
 
-// the README's figure may be written to one decimal place, so it holds while the build moves by a few bytes (the
-// commit it embeds changes with every build) and fails once the file has really grown or shrunk
-const README_SLACK_KB = 0.1;
+// the README's figure holds while the build moves by a few bytes (the commit it embeds changes with every build) and
+// fails once the file has really grown or shrunk. gzip itself differs by machine: the zlib in CI's Linux runner and
+// the one on a Mac give the same files up to 0.6 kB apart, so the README carries CI's figure with 1 kB either side
+const README_SLACK_KB = 1;
 
 // the figure in the last cell of the budget's README row. null when the row or its figure is missing
 export function readmeFigure(readme: string, row: string): number | null {

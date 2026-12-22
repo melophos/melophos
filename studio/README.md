@@ -151,8 +151,8 @@ Only Chromium has been tested, on one Mac: the Playwright build runs the 96 brow
 
 | Budget | Limit | Measured here |
 | --- | --- | --- |
-| Shell and practice route script: the `index` chunk, which holds the shell and practice and is the only script the practice route runs. Progress runs on demand, but the page preloads its scripts (about 8 kB gzip) so a visit that opens on Progress does not wait for this one before asking for them | 150 kB gzip | 144.3 kB |
-| WebAssembly module (`melophos_core_wasm_bg`) | 100 kB gzip | 39.05 kB |
+| Shell and practice route script: the `index` chunk, which holds the shell and practice and is the only script the practice route runs. Progress runs on demand, but the page preloads its scripts (about 8 kB gzip) so a visit that opens on Progress does not wait for this one before asking for them | 150 kB gzip | 144.6 kB |
+| WebAssembly module (`melophos_core_wasm_bg`) | 100 kB gzip | 39.6 kB |
 | Press to drawn frame, 95th percentile at 60 Hz | 20 ms | 14 ms (Chromium on a Mac, synthetic presses) |
 | Lane frame interval, 4 times CPU slowdown, 95th percentile | 18 ms | 16.7 ms over 10 s |
 
