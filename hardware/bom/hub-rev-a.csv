@@ -1,6 +1,6 @@
 reference,quantity,part,value_or_package,purpose
 U1,1,ESP32-S3-WROOM-1-N16R8,module,Microcontroller with Wi-Fi and Bluetooth LE
-U2,1,74AHCT125,TSSOP-14,3.3 V to 5 V level shift for the LED data lines
+U2,1,74HCT125,SOIC-14,3.3 V to 5 V level shift for the LED data lines
 U3,1,TPS2553,SOT-23-6,Current-limited power switch for the USB host port
 U4,1,AP2112K-3.3,SOT-23-5,3.3 V regulator for the module
 U5,1,6N138,SOIC-8,Optocoupler for MIDI in

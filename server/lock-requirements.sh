@@ -10,7 +10,7 @@
 # Needs uv 0.13.9 (pip install uv==0.13.9).
 set -eu
 cd "$(dirname "$0")"
-DATE="2026-11-20T00:00:00Z"
+DATE="2026-12-22T00:00:00Z"
 # each lock is made for the one Python version it runs on: the server image is Python 3.14 and the engine is built in a
 # Debian 12 stage, which has Python 3.11 (see server/Dockerfile)
 compile() { # input, output, python version, then any extra arguments
