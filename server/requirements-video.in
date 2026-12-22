@@ -1,0 +1,4 @@
+# the video import prototype (worker/video.py), pinned to the versions it was measured with. FFmpeg ships inside
+# the OpenCV wheel, so this lock is compiled again whenever OpenCV or FFmpeg ship a security fix
+opencv-python-headless==5.1.0.95
+numpy==2.5.5

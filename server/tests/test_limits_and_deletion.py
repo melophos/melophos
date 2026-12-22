@@ -14,7 +14,7 @@ from fastapi.testclient import TestClient
 from app.main import create_app
 from app.outbound import UnsafeDestination, check_url
 
-from .helpers import PASSWORD, new_hub, pair, send_session, sign_up
+from .helpers import PASSWORD, PROXY_PEER, new_hub, pair, send_session, sign_up
 
 
 def parallel(count, work):
@@ -34,7 +34,7 @@ def parallel(count, work):
 
 @pytest.fixture()
 def proxied(settings):
-    with TestClient(create_app(replace(settings, trusted_proxy_hops=1))) as c:
+    with TestClient(create_app(replace(settings, trusted_proxy_hops=1)), client=PROXY_PEER) as c:
         yield c
 
 
@@ -167,28 +167,12 @@ def test_every_address_in_an_ipv6_64_counts_as_one_caller(proxied):
 def test_forwarded_for_is_ignored_when_the_peer_is_not_a_trusted_proxy(settings):
     from app.auth import client_ip
 
-    class Req:
-        def __init__(self, peer):
-            self.client = type("C", (), {"host": peer})()
-            self.headers = {"x-forwarded-for": "203.0.113.200"}
-            self.app = type(
-                "A",
-                (),
-                {
-                    "state": type(
-                        "S",
-                        (),
-                        {
-                            "settings": replace(
-                                settings, trusted_proxy_hops=1, trusted_proxy_cidrs=["172.16.0.0/12"]
-                            )
-                        },
-                    )()
-                },
-            )()
-
-    assert client_ip(Req("8.8.8.8")) == "8.8.8.8"  # a direct caller cannot pick its address
-    assert client_ip(Req("172.18.0.3")) == "203.0.113.200"  # the proxy's header is believed
+    assert (
+        client_ip(_request(settings, "8.8.8.8", "203.0.113.200")) == "8.8.8.8"
+    )  # a direct caller cannot pick
+    assert (
+        client_ip(_request(settings, "172.18.0.3", "203.0.113.200")) == "203.0.113.200"
+    )  # the proxy is believed
 
 
 def test_the_ipv6_key_is_a_64():
@@ -537,3 +521,110 @@ def test_the_worker_loops_are_separate_and_one_failing_does_not_stop_the_others(
     [t.start() for t in threads]
     [t.join(5) for t in threads]
     assert calls["good"] >= 8 and calls["bad"] >= 2
+
+
+def _request(settings, peer, *forwarded, hops=1):
+    """A real request from `peer` with one X-Forwarded-For line per value, behind `hops` proxies in 172.16.0.0/12."""
+    from starlette.requests import Request
+
+    config = replace(settings, trusted_proxy_hops=hops, trusted_proxy_cidrs=["172.16.0.0/12"])
+    app = type("A", (), {"state": type("S", (), {"settings": config})()})()
+    headers = [(b"x-forwarded-for", value.encode()) for value in forwarded]
+    return Request({"type": "http", "headers": headers, "client": (peer, 50000), "app": app})
+
+
+@pytest.mark.parametrize("forwarded", ["not-an-address", "signin:pair:%", "1.2.3.4_x", "", "999.1.1.1"])
+def test_a_forwarded_value_that_is_not_an_address_is_never_a_limit_key(settings, forwarded):
+    from app.auth import client_ip
+
+    # the proxy's own address is used instead, so no text in the header becomes a key
+    assert client_ip(_request(settings, "172.18.0.3", forwarded)) == "172.18.0.3"
+    assert client_ip(_request(settings, "172.18.0.3", " 2001:db8::7 ")) == "2001:db8::/64"
+
+
+@pytest.mark.parametrize("zone", ["x", "z0", "eth0", "a" * 3000])
+def test_an_ipv6_zone_in_the_forwarded_address_never_makes_a_key_of_its_own(settings, zone):
+    from app.auth import client_ip
+
+    # ipaddress accepts any text after the %, so each zone would otherwise count as another caller
+    assert client_ip(_request(settings, "172.18.0.3", f"2001:db8::%{zone}")) == "2001:db8::/64"
+    assert client_ip(_request(settings, "172.18.0.3", f"2001:db8:1::7%{zone}")) == "2001:db8:1::/64"
+
+
+def test_the_hops_pick_the_entry_the_nearest_trusted_proxy_wrote(settings):
+    from app.auth import client_ip
+
+    chain = "198.51.100.1, 203.0.113.9"
+    assert client_ip(_request(settings, "172.18.0.3", chain, hops=1)) == "203.0.113.9"
+    assert client_ip(_request(settings, "172.18.0.3", chain, hops=2)) == "198.51.100.1"
+    # the entry two hops back is not an address, so the proxy's own address is used
+    assert client_ip(_request(settings, "172.18.0.3", "junk, 203.0.113.9", hops=2)) == "172.18.0.3"
+    # fewer entries than hops: the proxy's own address
+    assert client_ip(_request(settings, "172.18.0.3", "203.0.113.9", hops=2)) == "172.18.0.3"
+
+
+def test_every_forwarded_for_line_counts_in_order(settings):
+    from app.auth import client_ip
+
+    # the caller's own line first, then the line the proxy added: the proxy's line is the one believed
+    request = _request(settings, "172.18.0.3", "198.51.100.66", "203.0.113.9")
+    assert request.headers.getlist("x-forwarded-for") == ["198.51.100.66", "203.0.113.9"]
+    assert client_ip(request) == "203.0.113.9"
+    assert (
+        client_ip(_request(settings, "172.18.0.3", "198.51.100.66", "203.0.113.9", hops=2)) == "198.51.100.66"
+    )
+
+
+def test_an_ipv4_proxy_on_a_dual_stack_listener_is_trusted(settings):
+    from app.auth import _trusted_peer, client_ip
+
+    assert _trusted_peer("::ffff:172.18.0.3", ["172.16.0.0/12"]) is True
+    assert _trusted_peer("::ffff:8.8.8.8", ["172.16.0.0/12"]) is False
+    assert client_ip(_request(settings, "::ffff:172.18.0.3", "203.0.113.200")) == "203.0.113.200"
+
+
+def test_a_proxy_setting_that_cannot_work_is_logged_once(settings, caplog, monkeypatch):
+    from app import auth
+
+    monkeypatch.setattr(auth, "_warned", set())
+    caplog.set_level("WARNING", logger="melophos.auth")
+    for _ in range(3):
+        assert auth.client_ip(_request(settings, "unix-socket", "203.0.113.200")) == "unix-socket"
+    for value in ("203.0.113.9:443", "junk", "203.0.113.9:443"):
+        assert auth.client_ip(_request(settings, "172.18.0.3", value)) == "172.18.0.3"
+    lines = [r.getMessage() for r in caplog.records if r.name == "melophos.auth"]
+    assert len(lines) == 2, lines
+    assert "not an IP address" in lines[0] and "not a bare IP address" in lines[1]
+    # the caller's text is never written to the log
+    assert not any("203.0.113" in line or "junk" in line for line in lines)
+    # nothing is logged when the hops are 0, whatever the peer
+    caplog.clear()
+    monkeypatch.setattr(auth, "_warned", set())
+    assert auth.client_ip(_request(settings, "unix-socket", "junk", hops=0)) == "unix-socket"
+    assert [r for r in caplog.records if r.name == "melophos.auth"] == []
+
+
+def test_a_peer_that_is_not_an_address_is_not_a_trusted_proxy(settings):
+    from app.auth import _trusted_peer, client_ip
+
+    assert _trusted_peer("testclient", ["0.0.0.0/0", "::/0"]) is False
+    assert _trusted_peer("172.18.0.3", ["172.16.0.0/12"]) is True
+    assert client_ip(_request(settings, "testclient", "203.0.113.200")) == "testclient"
+
+
+def test_like_prefix_matches_only_the_literal_prefix():
+    from app.security import like_prefix
+
+    assert like_prefix("a%b_c\\") == "a\\%b\\_c\\\\%"
+
+
+def test_a_group_with_pattern_characters_counts_only_its_own_buckets(client):
+    from app.security import GROUP_FULL
+
+    limiter = client.app.state.limiter
+    # one bucket in a group whose name the pattern "g_1:%" would match if _ were a wildcard
+    assert limiter.reserve_in_group("gx1:first", 5, 60, "gx1:", 1) not in (None, GROUP_FULL)
+    assert limiter.reserve_in_group("g_1:first", 5, 60, "g_1:", 1) not in (None, GROUP_FULL)
+    # the group really is limited to one bucket
+    assert limiter.reserve_in_group("g_1:second", 5, 60, "g_1:", 1) == GROUP_FULL
+    assert limiter.reserve_in_group("g%:first", 5, 60, "g%:", 1) not in (None, GROUP_FULL)

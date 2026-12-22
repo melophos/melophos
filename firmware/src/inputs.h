@@ -15,6 +15,8 @@ struct InputStatus {
 
 void beginInputs(NoteBus &bus);
 void pollInputs();
+// a trusted host on an encrypted Bluetooth MIDI link (BleMidiService::active), listed as ble_midi in the status
+void setBleMidiActive(bool active);
 // false while the DC inlet is absent: the keyboard port stays off
 void setHostPower(bool allowed);
 InputStatus inputStatus();

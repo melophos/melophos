@@ -1,0 +1,4 @@
+# the audit tool that .github/workflows/audit.yml installs. Dependabot bumps the version below but cannot
+# rebuild the hashed lock beside it. The audit workflow fails until the lock is rebuilt: move DATE in lock.sh
+# to a time after the new release, run ./lock.sh from this folder with uv 0.13.9 and commit both files
+pip-audit==2.10.1

@@ -17,7 +17,7 @@ concurrency:
 jobs:
   core:
     name: Core (Rust)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     defaults:
       run:
@@ -28,14 +28,14 @@ jobs:
           persist-credentials: false
       - run: rustup component add rustfmt clippy
       - run: cargo fmt --check
-      - run: cargo clippy --all-targets -- -D warnings
-      - run: cargo test
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
 
   # builds the scoring engine to WebAssembly and runs the same fixtures through Node.
   # the tool version below must equal the wasm-bindgen entry in core/Cargo.lock: the build script checks it
   core-wasm:
     name: Core (WebAssembly)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     defaults:
       run:
@@ -77,7 +77,7 @@ jobs:
   # the wheel is abi3, so one build serves both Python versions the server supports
   core-python:
     name: Core (Python module ${{ matrix.python }})
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -95,7 +95,8 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ matrix.python }}
-      - run: pip install "maturin>=1.7,<2" pytest
+      # maturin is the version server/requirements-engine.lock builds the image's engine with
+      - run: pip install maturin==1.16.0 pytest==9.2.0
       - run: maturin build --release --locked --manifest-path python/Cargo.toml
       - run: pip install --no-index --find-links target/wheels melophos-core
       - run: pytest -q
@@ -109,7 +110,7 @@ jobs:
 
   firmware:
     name: Firmware (PlatformIO)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     defaults:
       run:
@@ -118,6 +119,18 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # the vendored Monocypher stays byte for byte the upstream release, so any edit to it fails here
+      - name: Vendored Monocypher is unchanged
+        working-directory: firmware/lib/monocypher
+        run: shasum -a 256 -c SHA256SUMS
+      # dependabot bumps tools/requirements-ci.txt on its own, but the contract check and the signing tool must use the
+      # versions the server runs, so each shared pin must be the exact line in the server's lock
+      - name: Pins shared with the server match its lock
+        run: |
+          for pkg in pydantic cryptography; do
+            pin=$(grep -E "^${pkg}==" tools/requirements-ci.txt) || { echo "::error::tools/requirements-ci.txt does not pin $pkg"; exit 1; }
+            grep -qxF "$pin \\" ../server/requirements.lock || { echo "::error::$pin in tools/requirements-ci.txt is not the version in server/requirements.lock"; exit 1; }
+          done
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.platformio
@@ -126,30 +139,80 @@ jobs:
       # PlatformIO still recompiles anything whose source changed, so a stale entry cannot pass a broken build
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: firmware/.pio
+          path: |
+            firmware/.pio
+            !firmware/.pio/build-ota
           key: pio-build-${{ runner.os }}-${{ hashFiles('firmware/platformio.ini') }}-${{ hashFiles('firmware/src/**', 'firmware/include/**', 'firmware/lib/**', 'firmware/test/**') }}
           restore-keys: |
             pio-build-${{ runner.os }}-${{ hashFiles('firmware/platformio.ini') }}-
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
-      - run: pip install platformio
+      # platformio, cryptography, jsonschema and pydantic at exact versions. What they pull in is not pinned
+      - run: pip install -r tools/requirements-ci.txt
       - run: pio test -e native
       # the same tests under the sanitizers (with a short fuzz run) and the release configuration
       - run: pio test -e native-sanitize
       - run: pio test -e native-release
       - run: pio test -e native-bringup
-      - run: pio test -e native-tsan -f test_threads
-      - run: pip install jsonschema pydantic
+      - run: pio test -e native-tsan -f test_threads -f test_ddp
       - run: python ../profiles/check_profiles.py
       - run: python test/contract_check.py
+      - run: python test/test_contract_check.py
+      - run: python -m unittest installer/test_make_manifest.py
+      # signs a random image and verifies it with the hub's code. The script then requires the test report to show
+      # that cross-check as passed, so it cannot pass by being skipped or left out
+      - run: tools/check_signing.sh
       - run: pio run -e esp32-s3 -e esp32-bringup -e esp32-s3-release -e esp32-bringup-release
+      # every image must carry the version it was built as. The signing tool refuses one that does not.
+      # tools/check_signing.sh proves this check fails an image with another version or none
+      - name: Check the version each image carries
+        run: >-
+          tools/check_image_version.sh .pio/build/esp32-s3/firmware.bin .pio/build/esp32-bringup/firmware.bin
+          .pio/build/esp32-s3-release/firmware.bin .pio/build/esp32-bringup-release/firmware.bin
+      # the hub must count a strip's LEDs with the same rounding as the native tests and the Studio
+      - name: No fused multiply-add in the LED count
+        run: |
+          tc="$HOME/.platformio/packages"
+          for env in esp32-s3 esp32-s3-release; do
+            tools/check_no_fused_float.sh "$tc/toolchain-xtensa-esp32s3/bin/xtensa-esp32s3-elf-objdump" \
+              "$(find ".pio/build/$env" -name keymap.cpp.o | head -n 1)"
+          done
+          for env in esp32-bringup esp32-bringup-release; do
+            tools/check_no_fused_float.sh "$tc/toolchain-xtensa-esp32/bin/xtensa-esp32-elf-objdump" \
+              "$(find ".pio/build/$env" -name keymap.cpp.o | head -n 1)"
+          done
+      # no environment turns Wi-Fi updates on, so this compiles the update glue with a throwaway secrets.h
+      - run: tools/ota_compile.sh
+      # the installer page in a real browser: its exact policy, requests to its own origin only and no policy report
+      # from the dialogs. It runs last so a page failure cannot hide a firmware one. Node.js is set up for it alone
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: firmware/installer/e2e/package-lock.json
+      - run: npm ci
+        working-directory: firmware/installer/e2e
+      # the browser download is keyed on the lockfile, so it is fetched again only when Playwright changes
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: browsers
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-installer-${{ runner.os }}-${{ hashFiles('firmware/installer/e2e/package-lock.json') }}
+      - run: npx playwright install --with-deps chromium
+        if: steps.browsers.outputs.cache-hit != 'true'
+        working-directory: firmware/installer/e2e
+      - run: npx playwright install-deps chromium
+        if: steps.browsers.outputs.cache-hit == 'true'
+        working-directory: firmware/installer/e2e
+      - run: npx playwright test
+        working-directory: firmware/installer/e2e
 
   # 3.12 is the minimum in pyproject.toml and 3.14 is what the server image ships, so both are proved on every change
   server:
     needs: core-python
     name: Server (Python ${{ matrix.python }})
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -165,13 +228,16 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ matrix.python }}
-      - run: pip install -e ".[dev]"
+      # the same hashed lock files the image installs, plus the development lock, so the tests run against the exact
+      # packages that ship. the runtime lock resolves the same for 3.12 and 3.14
+      - run: pip install --require-hashes --no-deps -r requirements.lock -r requirements-build.lock -r requirements-dev.lock
+      - run: pip install --no-deps --no-build-isolation -e .
       # the image installs from hashed lock files: they must say what pyproject.toml says, made by the pinned uv
       - if: matrix.python == '3.12'
         run: |
           pip install uv==0.13.9
           ./lock-requirements.sh
-          git diff --exit-code -- requirements.lock requirements-build.lock requirements-engine.lock
+          git diff --exit-code -- requirements.lock requirements-build.lock requirements-engine.lock requirements-dev.lock
       # the engine's wheel, built once by the Core (Python module) job on 3.12. It is a stable-ABI wheel that runs on
       # every Python from 3.9, so one build serves both entries of this matrix and nothing is built per version
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -214,7 +280,7 @@ jobs:
 
   client:
     name: Client (Python ${{ matrix.python }})
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -230,7 +296,14 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ matrix.python }}
-      - run: pip install -e ".[dev]"
+      # dependabot bumps constraints.txt on its own, but the contract test must read the models with the pydantic the
+      # server runs, so the pin must be the exact line in the server's lock
+      - name: The pydantic pin matches the server lock
+        run: |
+          pin=$(grep -E "^pydantic==" constraints.txt) || { echo "::error::constraints.txt does not pin pydantic"; exit 1; }
+          grep -qxF "$pin \\" ../server/requirements.lock || { echo "::error::$pin in constraints.txt is not the version in server/requirements.lock"; exit 1; }
+      # constraints.txt holds the exact versions of the client's dependencies and tools
+      - run: pip install -c constraints.txt -e ".[dev]"
       - run: ruff check .
       - run: ruff format --check .
       - run: mypy
@@ -238,7 +311,7 @@ jobs:
 
   studio:
     name: Studio (TypeScript)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     defaults:
       run:
@@ -268,11 +341,13 @@ jobs:
       - run: npm ci
       - run: npm test
       - run: npm run build
+      # the first script and the engine module have size budgets in the README. This fails the job over either
+      - run: npm run check:budget
 
   # contrast, colour vision, product rules and the font glyph check are Vitest files, so the job above already runs them with npm test
   studio-licences:
     name: Studio (licences)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     defaults:
       run:
@@ -304,7 +379,7 @@ jobs:
 
   studio-browser:
     name: Studio (browser checks)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     defaults:
       run:
@@ -344,6 +419,7 @@ jobs:
         if: steps.browsers.outputs.cache-hit == 'true'
       - run: npm run check:a11y
       - run: npm run check:lighthouse
+      - run: npm run check:lighthouse:app
       - run: npm run specimen:shots
         env:
           SHOTS_DIR: specimen-screenshots
@@ -353,14 +429,15 @@ jobs:
           name: specimen-screenshots
           path: |
             studio/specimen-screenshots
-            studio/.lighthouseci
+            studio/.lighthouseci-specimen
+            studio/.lighthouseci-app
             studio/test-results
           if-no-files-found: ignore
           retention-days: 14
 
   discord:
     name: Discord (ruff, pytest, worker)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
       contents: read
@@ -386,18 +463,36 @@ jobs:
           node-version: "24"
           cache: npm
           cache-dependency-path: discord/worker/package-lock.json
-      - name: Worker tests and type check
+      # the same verify the deploy runs first: content check, types, lint, identifiers, tests and a dry-run build.
+      # the build is a wrangler dry run, so it needs no Cloudflare account or token
+      - name: Worker verify
         working-directory: discord/worker
         run: |
           npm ci
-          npm test
-          npm run typecheck
+          npm run verify
+
+  # runs the secret scan and audit steps against stand-in tools, so it needs no network, database or secret
+  workflows:
+    name: Workflows (scan and audit steps)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+      - run: pip install -r .github/tests/requirements.txt
+      - run: python -m pytest -p no:cacheprovider .github/tests
 
   # the public site builds from the whole repository, so these jobs check out all of it.
   # the production build is not run here: it fails on purpose until the owner fills the placeholders
   site:
     name: Site (types, tests, build)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     defaults:
       run:
@@ -419,7 +514,7 @@ jobs:
 
   site-browser:
     name: Site (browser checks)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     defaults:
       run:
@@ -455,7 +550,7 @@ jobs:
   # nothing from a log
   ci-alert:
     name: CI alert
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 3
     if: failure() && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'melophos/melophos'
     needs:

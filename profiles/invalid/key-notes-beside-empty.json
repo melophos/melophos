@@ -1,0 +1,1 @@
+{ "id": "dotted-beside-notes", "name": "Notes given as dotted keys beside empty notes", "type": "keyboard", "notes": {}, "notes.lowest": 21, "notes.highest": 108, "geometry": { "white_key_mm": 23.5 }, "leds": { "layout": "per-key" } }

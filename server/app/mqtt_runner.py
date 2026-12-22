@@ -114,6 +114,12 @@ class MqttIngest:
 
     def _watch(self) -> None:
         while not self._stop.wait(CHECK_SECONDS):
+            try:
+                # a hub's closed window of refusals is logged here too, so its line never waits for a next message
+                self._handler.report_refusals()
+            except Exception:
+                # this loop is what restarts a dead ingest thread, so it must outlive any failure here
+                log.exception("reporting refused hub messages failed")
             if not self.thread_alive():
                 log.error("the ingest thread died, starting a new one")
                 self.restarts += 1
@@ -129,3 +135,5 @@ class MqttIngest:
         if self._client is not None:
             self._client.disconnect()
             self._client.loop_stop()
+        # the counts in windows still open would go with the process, so they are logged now
+        self._handler.report_refusals(everything=True)

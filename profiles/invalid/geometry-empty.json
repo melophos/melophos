@@ -1,0 +1,1 @@
+{"id": "empty-geometry", "name": "Geometry with no white key width", "type": "keyboard", "notes": {"lowest": 21, "highest": 108}, "geometry": {}, "leds": {"layout": "per-key"}}

@@ -8,7 +8,14 @@ int64_t ClockGuard::nowLocked() const {
     if (!have_) {
         return 0;
     }
-    return base_ + (int64_t)((uint32_t)(mono_.nowMs() - anchorMs_) / 1000u);
+    // the anchor moves up to every read by the whole seconds that passed, so the elapsed time measured on the 32 bit
+    // millisecond counter stays short and the time never steps back when the counter wraps after 49.7 days. The
+    // main loop reads it on every pass (SessionPublisher::tick, holding or not, with or without a network), so
+    // only a gap of 49.7 days with no read at all would be lost
+    uint32_t seconds = (uint32_t)(mono_.nowMs() - anchorMs_) / 1000u;
+    base_ += (int64_t)seconds;
+    anchorMs_ += seconds * 1000u;
+    return base_;
 }
 
 int64_t ClockGuard::epochSeconds() const {
@@ -104,13 +111,14 @@ void ClockGuard::offer(int64_t c) {
 
 int64_t ClockGuard::datingSeconds() const {
     LockGuard g(*lock_);
-    return serverUnsynced_ ? 0 : nowLocked();
+    int64_t now = nowLocked();  // read even while holding: the anchor must keep moving
+    return serverUnsynced_ ? 0 : now;
 }
 
 bool ClockGuard::offerServer(int64_t t, bool synced) {
     LockGuard g(*lock_);
-    if (t <= 0) {
-        return false;
+    if (t <= 0 || (synced && t < build_ - 86400)) {
+        return false;  // not a time at all or older than this firmware, as offer() judges an SNTP reply
     }
     serverUnsynced_ = !synced;
     if (!synced) {
@@ -132,7 +140,14 @@ bool ClockGuard::offerServer(int64_t t, bool synced) {
         corrected_ = true;
         correction_ = diff;
         distrusted_ = true;
-        // dates taken from the wrong clock reach back to the first time it was set since the server last agreed
+        // dates taken from the wrong clock reach back to the first time it was set since the server last agreed.
+        // Nothing queued before nowMs - (24 h + 6 h) can still be sent (the queue's age limit plus the longest
+        // session), so an older start is brought forward to that: the signed 32 bit comparisons in redate stay
+        // right however long the hub was away from the server
+        const uint32_t reach = OfflineQueue::kMaxAgeMs + kMaxEventMs;
+        if (suspectSet_ && (uint32_t)(nowMs - suspectSinceMs_) > reach) {
+            suspectSinceMs_ = nowMs - reach;
+        }
         if (!suspectSet_) {
             suspectSinceMs_ = nowMs;  // no SNTP time was taken since the server last agreed: nothing earlier is suspect
         }

@@ -1,5 +1,6 @@
 #include "jsonlite.h"
 
+#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -8,6 +9,9 @@ namespace melophos {
 namespace {
 
 const size_t kPathMax = 64;
+// the largest whole part a number may have: 2^53, the range a double holds exactly. The server's counters must stay
+// below BIG in server/app/mqtt.py (2^53, exclusive), so the largest it stores is 2^53 - 1 and is never refused here
+const uint64_t kMaxWhole = 9007199254740992ull;
 
 class Walker {
    public:
@@ -92,15 +96,21 @@ class Walker {
             negative = true;
             p_++;
         }
-        double whole = 0;
+        // JSON allows no digit after a leading 0: 012 is not twelve
+        if (end_ - p_ >= 2 && p_[0] == '0' && p_[1] >= '0' && p_[1] <= '9') {
+            return fail("not valid JSON");
+        }
+        // counted in integers, so the limit is exact: a double would round 2^53 + 1 down to 2^53
+        uint64_t whole = 0;
         int digits = 0;
         while (p_ < end_ && *p_ >= '0' && *p_ <= '9') {
-            whole = whole * 10 + (*p_ - '0');
+            uint64_t digit = (uint64_t)(*p_ - '0');
+            if (whole > (kMaxWhole - digit) / 10) {
+                return fail("a number is too large");
+            }
+            whole = whole * 10 + digit;
             digits++;
             p_++;
-            if (digits > 12) {
-                return fail("a number has too many digits");
-            }
         }
         if (digits == 0) {
             return fail("not valid JSON");
@@ -125,7 +135,7 @@ class Walker {
         if (p_ < end_ && (*p_ == 'e' || *p_ == 'E')) {
             return fail("exponent numbers are not supported");
         }
-        out = whole + fraction;
+        out = (double)whole + fraction;
         if (negative) {
             out = -out;
         }
@@ -137,6 +147,46 @@ class Walker {
             return fail("the value was refused");
         }
         return true;
+    }
+
+    // tells the sink a container begins at the current path and whether it is empty, which it cannot see otherwise
+    bool open(bool list, char close) {
+        p_++;
+        skipSpace();
+        bool empty = p_ < end_ && *p_ == close;
+        if (!sink_.container(path_, list, empty)) {
+            return fail("the value was refused");
+        }
+        return true;
+    }
+
+    // true when key already names a field of the object whose members begin at from, before to. The reader takes
+    // no escapes, so every quote opens or closes a string. A key is the first string after the object's opening or
+    // after a comma at the object's own level. Each key reads the object again: at most limits_.maxBytes, which
+    // every caller keeps small
+    bool repeated(const char *from, const char *to, const char *key) const {
+        size_t n = strlen(key);
+        int depth = 0;
+        bool atKey = true;
+        for (const char *q = from; q < to; q++) {
+            if (*q == '"') {
+                const char *s = ++q;
+                while (q < to && *q != '"') {
+                    q++;
+                }
+                if (depth == 0 && atKey && (size_t)(q - s) == n && memcmp(s, key, n) == 0) {
+                    return true;
+                }
+                atKey = atKey && depth != 0;
+            } else if (*q == '{' || *q == '[') {
+                depth++;
+            } else if (*q == '}' || *q == ']') {
+                depth--;
+            } else if (*q == ',' && depth == 0) {
+                atKey = true;
+            }
+        }
+        return false;
     }
 
     bool value(int depth, size_t pathLen) {
@@ -177,20 +227,31 @@ class Walker {
     }
 
     bool object(int depth, size_t pathLen) {
-        p_++;
-        skipSpace();
+        if (!open(false, '}')) {
+            return false;
+        }
         if (p_ < end_ && *p_ == '}') {
             p_++;
             return true;
         }
+        const char *members = p_;
         char key[48];
         for (;;) {
             skipSpace();
             if (p_ >= end_ || *p_ != '"') {
                 return fail("an object key is missing");
             }
+            const char *keyAt = p_;
             if (!string(key, sizeof key)) {
                 return false;
+            }
+            // an empty key adds nothing to the path and a dot or a bracket reads as a step into another field:
+            // either would reach the sink as a path the document does not have
+            if (key[0] == '\0') {
+                return fail("a field name is empty");
+            }
+            if (strpbrk(key, ".[]") != nullptr) {
+                return fail("a field name has a character that is not allowed");
             }
             size_t add = strlen(key) + (pathLen ? 1 : 0);
             if (pathLen + add + 1 > kPathMax) {
@@ -201,6 +262,12 @@ class Walker {
                 path_[at++] = '.';
             }
             memcpy(path_ + at, key, strlen(key) + 1);
+            // a key given twice would reach the sink twice. Readers differ on which copy wins
+            if (repeated(members, keyAt, key)) {
+                char said[80];
+                snprintf(said, sizeof said, "%.60s appears twice", path_);
+                return fail(said);
+            }
             skipSpace();
             if (p_ >= end_ || *p_ != ':') {
                 return fail("a colon is missing");
@@ -224,8 +291,9 @@ class Walker {
     }
 
     bool array(int depth, size_t pathLen) {
-        p_++;
-        skipSpace();
+        if (!open(true, ']')) {
+            return false;
+        }
         if (p_ < end_ && *p_ == ']') {
             p_++;
             return true;

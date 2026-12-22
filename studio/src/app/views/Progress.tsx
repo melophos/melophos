@@ -9,11 +9,12 @@ import { useSessions } from "../runtime";
 import { useSettings } from "../settings";
 import { ButtonLink, Confirm, EmptyState, Link, formatDate } from "../ui";
 import { deleteSession } from "../server";
+import { unreadableSentence } from "../store";
 import { useLink } from "../serverLink";
 import { serverStore, useServerSessions } from "./serverStore";
 
 export function Progress({ pieceId }: { pieceId: string | null }): ReactNode {
-  const { records, loading } = useSessions();
+  const { records, loading, store } = useSessions();
   const settings = useSettings();
   const server = useServerSessions();
   const names = { naming: settings.naming, octave: settings.octave, accidental: settings.accidental };
@@ -27,19 +28,30 @@ export function Progress({ pieceId }: { pieceId: string | null }): ReactNode {
       </>
     );
   }
-  return pieceId ? <PieceProgress pieceId={pieceId} records={records} names={names} /> : <Overview records={records} names={names} server={server} />;
+  const unreadable = store?.unreadable ?? 0;
+  return pieceId ? <PieceProgress pieceId={pieceId} records={records} names={names} unreadable={unreadable} /> : <Overview records={records} names={names} server={server} unreadable={unreadable} />;
+}
+
+// saved records that could not be read stay in the browser. the page says so, so none is gone without a word
+function Unreadable({ count }: { count: number }): ReactNode {
+  return count > 0 ? (
+    <p className="note" data-testid="unreadable">
+      {unreadableSentence(count)}
+    </p>
+  ) : null;
 }
 
 type Names = { naming: "english" | "german" | "solfege"; octave: "c4" | "c3"; accidental: "sharp" | "flat" };
 type Records = ReturnType<typeof useSessions>["records"];
 
-function Overview({ records, names, server }: { records: Records; names: Names; server: ServerSession[] }): ReactNode {
+function Overview({ records, names, server, unreadable }: { records: Records; names: Names; server: ServerSession[]; unreadable: number }): ReactNode {
   const days = useMemo(() => daysPractised(records, new Date()), [records]);
   const pieces = useMemo(() => practisedPieces(records), [records]);
   const missed = useMemo(() => mergeMissed(records), [records]);
   return (
     <>
       <h1>Progress</h1>
+      <Unreadable count={unreadable} />
       {records.length === 0 && server.length === 0 ? (
         <EmptyState title="Nothing to show yet" action={<ButtonLink to={["library"]} primary>Choose a piece to practise</ButtonLink>}>
           Your record starts with your first finished run in Melody or Rhythm mode. A run played by the simulator is never counted.
@@ -120,7 +132,7 @@ function Overview({ records, names, server }: { records: Records; names: Names; 
   );
 }
 
-function PieceProgress({ pieceId, records, names }: { pieceId: string; records: Records; names: Names }): ReactNode {
+function PieceProgress({ pieceId, records, names, unreadable }: { pieceId: string; records: Records; names: Names; unreadable: number }): ReactNode {
   const song = useLibrary().songs.find((s) => s.id === pieceId);
   const points = useMemo(() => seriesFor(records, pieceId), [records, pieceId]);
   const missed = useMemo(() => mergeMissed(records, pieceId), [records, pieceId]);
@@ -133,6 +145,7 @@ function PieceProgress({ pieceId, records, names }: { pieceId: string; records: 
           <Link to={["progress"]}>All progress</Link>
         </p>
         <h1>{title}</h1>
+        <Unreadable count={unreadable} />
         <EmptyState title="No sessions of this piece yet" action={song ? <ButtonLink to={["practise", song.id]} primary>Practise it</ButtonLink> : undefined}>
           Finish a run in Melody or Rhythm mode and it will appear here.
         </EmptyState>
@@ -147,6 +160,7 @@ function PieceProgress({ pieceId, records, names }: { pieceId: string; records: 
         <Link to={["progress"]}>All progress</Link>
       </p>
       <h1>{title}</h1>
+      <Unreadable count={unreadable} />
       <p data-testid="piece-sentence">
         {points.length} {points.length === 1 ? "session" : "sessions"}. The latest had {last?.firstTime} of {last?.total} notes right first time.
       </p>

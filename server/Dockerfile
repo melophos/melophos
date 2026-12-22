@@ -55,5 +55,8 @@ RUN useradd --system --uid 10001 melophos
 USER melophos
 
 EXPOSE 8000
-# no image-level health check: the server and the worker are different programs, so each has its own in the compose file
-CMD ["uvicorn", "app.main:app_factory", "--factory", "--host", "0.0.0.0", "--port", "8000", "--no-proxy-headers"]
+# no image-level health check: the server and the worker are different programs, so each has its own in the compose file.
+# a room WebSocket frame is capped at 32 KiB and never compressed, so a peer cannot make the server hold a large
+# message or inflate a small one into a large one
+CMD ["uvicorn", "app.main:app_factory", "--factory", "--host", "0.0.0.0", "--port", "8000", "--no-proxy-headers", \
+     "--ws-max-size", "32768", "--ws-per-message-deflate", "false"]

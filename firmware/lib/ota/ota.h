@@ -52,7 +52,7 @@ enum class UpdateError : uint8_t {
     WriteFailed,
     CommitFailed,
     FetchFailed,   // network error or time-out
-    BadUrl         // not https
+    BadUrl         // not https://host[:port]/path with a plain host name (parseHttpsUrl)
 };
 const char *updateErrorText(UpdateError e);
 
@@ -134,8 +134,32 @@ class Fetcher {
     virtual bool get(const char *url, size_t maxBytes, bool (*onData)(void *, const uint8_t *, size_t), void *context) = 0;
 };
 
-// only https:// and no user:password@ in front of the host
+// an update address split into its parts. Hosts are names of letters, digits, hyphens and dots: no IP literal
+// in brackets, no user name or password and nothing longer than a DNS name may be
+const size_t kMaxHostLength = 253;
+struct HttpsUrl {
+    char host[kMaxHostLength + 1];
+    uint16_t port;     // 443 unless the address names one
+    const char *path;  // starts with '/'. Points into the parsed address. With no path it is a fixed "/"
+};
+
+// https://host[:port][/path] and nothing else. Refuses another scheme, user:password@, a host over 253
+// characters or with a label over 63, a port that is not 1 to 65535 in digits, control characters, spaces
+// and anything outside printable ASCII. A long host is refused, never cut short
+bool parseHttpsUrl(const char *url, HttpsUrl &out);
+
+// parseHttpsUrl accepts it
 bool isHttpsUrl(const char *url);
+
+// the version scheme: major x 10000 + minor x 100 + patch, so "0.1.0" is 100 and "1.2.3" is 10203. 0 for
+// anything that is not three numbers of at most five digits each with minor and patch under 100
+uint32_t versionNumberOf(const char *text);
+
+// the running version as text inside the image. tools/sign_image.py finds it and refuses to sign any other
+// version: an image built as one version but signed as another would boot, report the old number and make
+// the BootGuard record a rollback that never happened. n must be a plain decimal literal
+#define MELOPHOS_VERSION_MARKER_TEXT(n) #n
+#define MELOPHOS_VERSION_MARKER(n) "MELOPHOS-VERSION-NUMBER:" MELOPHOS_VERSION_MARKER_TEXT(n) ";"
 
 // fetches, checks and stages an update. Never returns success unless every
 // link in the chain held.

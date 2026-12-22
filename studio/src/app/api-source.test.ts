@@ -65,3 +65,31 @@ describe("reading sessions", () => {
     expect(await readServerSessions("https://h.example", null, (() => Promise.resolve(reply({}, 500))) as unknown as typeof fetch)).toMatchObject({ ok: false, reason: expect.stringMatching(/500/) });
   });
 });
+
+describe("redirects", () => {
+  it("refuses a 307 and never sends the token to where it points", async () => {
+    const { createServer } = await import("node:http");
+    const seen: string[] = [];
+    const target = createServer((req, res) => {
+      seen.push(`${req.method} ${req.url} auth=${req.headers.authorization ?? "none"}`);
+      res.setHeader("Content-Type", "application/json");
+      res.end(JSON.stringify({ items: [], next_cursor: null }));
+    });
+    await new Promise<void>((r) => target.listen(0, "127.0.0.1", r));
+    const to = `http://127.0.0.1:${(target.address() as { port: number }).port}`;
+    const first = createServer((req, res) => {
+      res.statusCode = 307;
+      res.setHeader("Location", `${to}${req.url ?? "/"}`);
+      res.end();
+    });
+    await new Promise<void>((r) => first.listen(0, "127.0.0.1", r));
+    try {
+      const r = await readServerSessions(`http://127.0.0.1:${(first.address() as { port: number }).port}`, "tok");
+      expect(r).toMatchObject({ ok: false, reason: expect.stringMatching(/does not follow a redirect/) });
+      expect(seen).toEqual([]);
+    } finally {
+      await new Promise<void>((r) => first.close(() => r()));
+      await new Promise<void>((r) => target.close(() => r()));
+    }
+  });
+});

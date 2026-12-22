@@ -17,7 +17,9 @@ struct HttpReply {
 };
 
 // HTTPS to the server with the certificate verified the same way as the broker's.
-// The real one is src/tls_transport. Every call has a time-out of 10 s.
+// The real one is src/tls_transport. Every call is bounded: 5 s for the TCP connection, 10 s for the TLS handshake,
+// 10 s without a header line and 5 s without a byte or 10 s in all for the body. The name lookup has the network
+// library's own limit and HTTPClient reads a header line with no total limit.
 class HttpsPort {
    public:
     virtual ~HttpsPort() {}
@@ -28,6 +30,14 @@ class HttpsPort {
     // DELETE /api/v1/device/claim: undo a claim within 15 minutes. It removes the identity and its login
     virtual bool removeClaim(const char *id, const char *secret, HttpReply &out) = 0;
 };
+
+// the whole seconds in a server_time value. False when the hub cannot use it as a time: then the reply is read
+// as if server_time were absent and the rest of it still counts. Anything below 1 is refused because an absent field
+// reads as 0 and a value under a second truncates to 0 too. The ceiling is 2^53, the largest whole number a double
+// holds exactly, so every value accepted converts to int64_t exactly and the cast is always defined. The JSON reader
+// refuses a whole part above 2^53 and any exponent today, so a reply reaches the ceiling at most: the bound keeps the
+// cast defined if that limit is ever raised. NaN and both infinities are refused
+bool serverTimeSeconds(double value, int64_t &seconds);
 
 // the pairing flow from docs/protocol.md, as a state machine.
 //   1  ask for an identity and write it to storage at once
@@ -69,6 +79,10 @@ class PairingFsm {
     bool refreshed() const { return refreshed_; }
     // who claimed this hub, empty until the server has said
     const char *claimedBy() const { return claimedBy_; }
+    // true when the last answer to a poll or to the check after a restart was a 200 the hub could not read in full.
+    // Any other answer or a failed request clears it. The hub keeps asking and NetworkController says so on serial
+    // once a minute, since pairing does not finish and the broker is not tried until a reply is read in full
+    bool lastReplyUnreadable() const { return lastReplyUnreadable_; }
     const char *undoUntil() const { return undoUntil_; }
     const char *code() const { return code_; }
     uint32_t requests() const { return requestsInHour_; }
@@ -86,6 +100,7 @@ class PairingFsm {
     uint32_t nextTimeMs_ = 0;
     void timeCheck();
     bool refreshed_ = false;
+    bool lastReplyUnreadable_ = false;
     bool windowLoaded_ = false;
     int64_t windowStart_ = 0;
     char claimedBy_[96] = "";

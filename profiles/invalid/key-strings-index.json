@@ -1,0 +1,1 @@
+{ "id": "index-key", "name": "A note under a key that reads as strings[0]", "type": "fretboard", "strings[0]": 45, "frets": 12, "leds": { "layout": "grid" } }

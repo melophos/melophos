@@ -160,16 +160,42 @@ class FakeUsbPort : public UsbHostPort {
 
 class FakeBlePort : public BlePort {
    public:
-    int advertising = 0;
+    int starts = 0;         // advertising starts the link asked for, refused ones included
+    int stops = 0;          // and stops
+    bool advertOk = true;   // false: the stack refuses both, as when it has no memory free
     bool accept = true;
     std::vector<std::vector<uint8_t>> sent;
-    void startAdvertising() override { advertising++; }
-    bool notify(const uint8_t *d, size_t n) override {
+    std::vector<uint16_t> sentTo;  // the connection each packet in sent went to
+    bool startAdvertising() override {
+        starts++;
+        return advertOk;
+    }
+    bool stopAdvertising() override {
+        stops++;
+        return advertOk;
+    }
+    bool notify(uint16_t handle, const uint8_t *d, size_t n) override {
         if (!accept) {
             return false;
         }
         sent.emplace_back(d, d + n);
+        sentTo.push_back(handle);
         return true;
+    }
+    std::vector<uint16_t> gone;   // links the stack no longer holds, as after a disconnect the hub never heard of
+    std::vector<uint16_t> ended;  // links the hub asked the stack to end
+    std::vector<BleLinkInfo> live;  // what links() reports: the connections the stack holds
+    bool linkUp(uint16_t handle) override { return std::find(gone.begin(), gone.end(), handle) == gone.end(); }
+    void endLink(uint16_t handle) override { ended.push_back(handle); }
+    size_t links(BleLinkInfo *out, size_t cap) override {
+        size_t n = 0;
+        for (const BleLinkInfo &l : live) {
+            if (n == cap) {
+                break;
+            }
+            out[n++] = l;
+        }
+        return n;
     }
 };
 

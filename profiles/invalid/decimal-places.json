@@ -1,0 +1,1 @@
+{ "id": "seven-places", "name": "White key width with 7 decimal places", "type": "keyboard", "notes": { "lowest": 21, "highest": 108 }, "geometry": { "white_key_mm": 23.5000001 }, "leds": { "layout": "per-key" } }

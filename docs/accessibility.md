@@ -14,7 +14,7 @@ Each row says what is built and what is planned. **Built** means the code exists
 | Low vision, hub | Brightness set for each role (guide, played, upcoming, wrong). The firmware has one fixed brightness today | Planned |
 | Colour blindness | Every light has a shape and a word as well as a colour in the Studio. The colours are tested under simulated protanopia, deuteranopia and tritanopia. The firmware gives every meaning a second signal in brightness or pattern and has a monochrome setting | Studio: built. Hub: host-tested, awaits a board |
 | Colour blindness, palettes | Alternative palettes for protanopia, deuteranopia and tritanopia. The firmware has one fixed palette, the same table as the Studio's | Planned |
-| Light sensitivity | A light sensitivity setting in the Studio keeps every light steady. The firmware has a calm setting with no blinking, pulsing or moving dot. Nothing flashes more than twice a second | Studio: built. Hub: host-tested, awaits a board |
+| Light sensitivity | A light sensitivity setting in the Studio keeps every light steady. The firmware has a calm setting with no blinking, pulsing or moving dot. Nothing flashes more than three times a second: the hub's output guard allows each light at most 3 large rises a second and a browser test checks the Studio at its fastest speed | Studio: built. Hub: host-tested, awaits a board |
 | Light sensitivity, hub brightness | A low-brightness mode that caps every LED. The firmware caps the total current at 2700 mA as a safety limit, which is not a setting a player can choose | Planned |
 
 > [!IMPORTANT]
@@ -42,10 +42,10 @@ Each row says what is built and what is planned. **Built** means the code exists
 | Need | Design choice | Status |
 | --- | --- | --- |
 | Keyboard use | Every control works from the keyboard. Controls are native or from a tested accessible library | Built |
-| Screen readers | One announcement at the start of each phrase, a "What is next" button and the result at the end. There is no live region for every note | Built. Not yet checked by a person who uses a screen reader |
+| Screen readers | One announcement at the start of each phrase, a "What is next" button and the result at the end. There is no live region for every note. On Devices the last key played is shown at once and read out only once the playing has paused for half a second, not while the keys follow each other faster than that. After each new pause it is read out again, even when it is the same key. A chord held down is named by its last key only | Built. Not yet checked by a person who uses a screen reader |
 | Spoken note names | The next note can be read aloud with its sharp or flat spoken in words | Built. Needs a check with a screen reader and a speech voice |
 | Motion | Under the system reduced motion setting nothing animates and the falling notes become a still page for each phrase | Built |
-| Contrast and size | Colours are measured and body text aims for 7 to 1. Text is 16 pixels or more and targets are 44 pixels or more, checked in a browser on every change | Built |
+| Contrast and size | Colours are measured and body text aims for 7 to 1. Text is 16 pixels or more and targets are 44 pixels or more, checked in a browser on every change. One recorded exception: a black key on the on-screen keyboard is drawn 0.6 of a white key wide and has a hit area 0.72 of a white key wide and 103 px tall, as wide as the white keys beside it allow | Built |
 
 ## Feedback wanted
 

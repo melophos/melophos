@@ -71,12 +71,22 @@ bool codeOk(const char *c) {
 
 }  // namespace
 
+bool serverTimeSeconds(double value, int64_t &seconds) {
+    // written so NaN fails it too: every comparison with NaN is false
+    if (!(value >= 1.0 && value <= 9007199254740992.0)) {  // 2^53
+        return false;
+    }
+    seconds = (int64_t)value;
+    return true;
+}
+
 void PairingFsm::begin() {
     char id[80], secret[80];
     uint32_t now = clock_.nowMs();
     nextActionMs_ = now;
     code_[0] = '\0';
     refreshed_ = false;
+    lastReplyUnreadable_ = false;
     lastBoot_ = -1;
     // the hour's count survives a restart: the server's limit is 20 identities an hour whatever the hub does
     uint32_t c = 0;
@@ -115,6 +125,7 @@ bool PairingFsm::unclaim() {
 void PairingFsm::restart(uint32_t waitMs) {
     store_.clearDevice();
     refreshed_ = false;
+    lastReplyUnreadable_ = false;
     lastBoot_ = -1;
     code_[0] = '\0';
     state_ = State::Backoff;
@@ -192,6 +203,7 @@ void PairingFsm::poll() {
     HttpReply r{};
     nextActionMs_ = now + kPollMs;
     if (!http_.checkDevice(id, secret, r) || r.status == 0) {
+        lastReplyUnreadable_ = false;  // nothing was read, so there is no reply to call unreadable
         return;  // a failed poll is just tried again
     }
     if (r.status == 401) {
@@ -199,10 +211,18 @@ void PairingFsm::poll() {
         return;
     }
     IdentityReply p;
-    if (r.status == 200 && parse(r, p) && timeSink_ != nullptr && p.serverTime > 0) {
-        timeSink_->onServerTime((int64_t)p.serverTime, p.timeSynced);
+    // the hub acts only on a reply it has read in full, as tick() and timeCheck() do. Anything else leaves it
+    // Waiting: it asks again in 3 s and the expiry above still starts it over
+    bool parsed = r.status == 200 && parse(r, p);
+    lastReplyUnreadable_ = r.status == 200 && !parsed;  // an answer other than 200 is not an unreadable reply
+    if (!parsed) {
+        return;
     }
-    if (r.status == 200 && p.hasPaired && p.paired) {
+    int64_t serverTime = 0;
+    if (timeSink_ != nullptr && serverTimeSeconds(p.serverTime, serverTime)) {
+        timeSink_->onServerTime(serverTime, p.timeSynced);
+    }
+    if (p.hasPaired && p.paired) {
         // only now may the hub connect to the broker: the server made its login at this answer
         store_.setPaired(true);
         lastBoot_ = p.lastBoot < 0 ? -1 : (int64_t)p.lastBoot;
@@ -231,8 +251,9 @@ void PairingFsm::timeCheck() {
         return;
     }
     IdentityReply p;
-    if (r.status == 200 && parse(r, p) && p.serverTime > 0 && timeSink_ != nullptr) {
-        timeSink_->onServerTime((int64_t)p.serverTime, p.timeSynced);
+    int64_t serverTime = 0;
+    if (r.status == 200 && parse(r, p) && serverTimeSeconds(p.serverTime, serverTime) && timeSink_ != nullptr) {
+        timeSink_->onServerTime(serverTime, p.timeSynced);
         nextTimeMs_ = now + kTimeEveryMs;
     }
 }
@@ -253,6 +274,7 @@ void PairingFsm::tick() {
         }
         HttpReply r{};
         if (!http_.checkDevice(id, secret, r) || r.status == 0) {
+            lastReplyUnreadable_ = false;
             return;
         }
         if (r.status == 401) {
@@ -261,8 +283,10 @@ void PairingFsm::tick() {
         }
         IdentityReply p;
         bool parsed = r.status == 200 && parse(r, p);
-        if (parsed && timeSink_ != nullptr && p.serverTime > 0) {
-            timeSink_->onServerTime((int64_t)p.serverTime, p.timeSynced);
+        lastReplyUnreadable_ = r.status == 200 && !parsed;  // the hub stays off the broker until a reply is read in full
+        int64_t serverTime = 0;
+        if (parsed && timeSink_ != nullptr && serverTimeSeconds(p.serverTime, serverTime)) {
+            timeSink_->onServerTime(serverTime, p.timeSynced);
             nextTimeMs_ = now + kTimeEveryMs;
         }
         if (parsed && p.hasPaired) {

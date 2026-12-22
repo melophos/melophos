@@ -191,9 +191,11 @@ void renderFrame(const KeyboardProfile &profile, const CueList &cues, uint32_t n
         const Cue &cue = cues.cue[c];
         int index = ledIndexForNote(profile, cue.note);
         if (cue.role == LightRole::Upcoming && cue.lead > 0 && index >= 0) {
-            index -= cue.lead;  // the approach dot trails the target
-            if (index < 0) {
-                index = ledIndexForNote(profile, cue.note);
+            // the approach dot sits below the target on the keyboard: lower LEDs on a normal bar, higher ones on a reversed bar.
+            // A dot that would leave the bar (into the offset LEDs or past the end) or the frame stays on the target
+            int dot = profile.reversed ? index + cue.lead : index - cue.lead;
+            if (dot >= profile.offset && dot < ledCount(profile) && (size_t)dot < limit) {
+                index = dot;
             }
         }
         if (index < 0 || (size_t)index >= limit) {

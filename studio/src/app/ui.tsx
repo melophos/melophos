@@ -36,14 +36,16 @@ export interface Option<T extends string> {
 
 // one choice from a few. the chosen one is filled and carries a tick, so it differs by shape as well as colour
 export function Segmented<T extends string>({ label, value, onChange, options, hideLabel }: { label: string; value: T; onChange: (v: T) => void; options: Option<T>[]; hideLabel?: boolean }): ReactNode {
+  // an id from React rather than from the label, so two groups with the same label never share one
+  const id = useId();
   return (
     <div className="field">
-      <span className={hideLabel ? "visually-hidden" : "field-label"} id={`seg-${label.replace(/\W+/g, "-")}`}>
+      <span className={hideLabel ? "visually-hidden" : "field-label"} id={id}>
         {label}
       </span>
       <ToggleButtonGroup
         className="segmented"
-        aria-labelledby={`seg-${label.replace(/\W+/g, "-")}`}
+        aria-labelledby={id}
         selectionMode="single"
         disallowEmptySelection
         selectedKeys={[value]}
@@ -185,7 +187,7 @@ export function Confirm({ trigger, what, confirm, onConfirm, password, testId }:
           {password ? (
             <label className="stack-label">
               <span className="field-label">Your password</span>
-              <input type="password" value={secret} onChange={(e) => setSecret(e.target.value)} autoComplete="off" />
+              <input type="password" value={secret} onChange={(e) => setSecret(e.target.value)} autoComplete="current-password" />
             </label>
           ) : null}
           <div className="actions">

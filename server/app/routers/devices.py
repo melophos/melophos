@@ -9,6 +9,8 @@ from ..accounts import PAIRING_MINUTES, AddressFull, TooManyDevices, TooManyPend
 from ..auth import AccountDep, AccountsDep, DeviceAnyDep, DeviceDep, LimiterDep, access, client_ip
 from ..broker import BrokerAdmin, BrokerError
 from ..clock import server_time, sync_status
+from ..mqtt import INPUTS
+from ..schemas import name_text
 from ..security import (
     DEVICE_SECRET_PREFIX,
     broker_password,
@@ -37,7 +39,7 @@ class PairingStart(BaseModel):
 
 class ClaimBody(BaseModel):
     code: str = Field(max_length=32)
-    name: str | None = Field(default=None, min_length=1, max_length=60)
+    name: name_text(60) | None = None  # type: ignore[valid-type]
 
 
 class DeviceOut(BaseModel):
@@ -47,6 +49,17 @@ class DeviceOut(BaseModel):
     hardware_rev: str | None
     last_seen_at: datetime | None
     paired_at: datetime | None
+    profile_id: str | None = Field(description="The instrument profile in the hub's last status report")
+    active_inputs: list[INPUTS] | None = Field(
+        description="The inputs in use in the hub's last status report, each named once"
+    )
+    dropped_events: int = Field(
+        description="Note events the hub reported it had to drop, from its last status"
+    )
+    status_at: datetime | None = Field(
+        description="When the server stored the hub's last status report, not when the hub sent it, so a report held"
+        " back by a server outage gets the time it was stored. Null before the first"
+    )
 
 
 class DeviceSecretOut(BaseModel):

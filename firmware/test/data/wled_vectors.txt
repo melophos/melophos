@@ -1,0 +1,149 @@
+# room light vectors shared by the hub (test_ddp) and the server (contract_check.py checks wled.py).
+# made by test/make_wled_vectors.py from server/app/integrations/wled.py. Do not edit by hand: from firmware/
+# run python test/make_wled_vectors.py to rebuild it after wled.py changes.
+# pitch<TAB>note<TAB>r<TAB>g<TAB>b: the colour of a note. bright<TAB>velocity<TAB>brightness: the WLED brightness
+pitch	0	255	0	0
+pitch	1	255	127	0
+pitch	2	255	255	0
+pitch	3	127	255	0
+pitch	4	0	255	0
+pitch	5	0	255	127
+pitch	6	0	255	255
+pitch	7	0	127	255
+pitch	8	0	0	255
+pitch	9	127	0	255
+pitch	10	255	0	255
+pitch	11	255	0	127
+pitch	21	127	0	255
+pitch	60	255	0	0
+pitch	61	255	127	0
+pitch	108	255	0	0
+pitch	127	0	127	255
+bright	0	8
+bright	1	8
+bright	2	8
+bright	3	8
+bright	4	8
+bright	5	10
+bright	6	12
+bright	7	14
+bright	8	16
+bright	9	18
+bright	10	20
+bright	11	22
+bright	12	24
+bright	13	26
+bright	14	28
+bright	15	30
+bright	16	32
+bright	17	34
+bright	18	36
+bright	19	38
+bright	20	40
+bright	21	42
+bright	22	44
+bright	23	46
+bright	24	48
+bright	25	50
+bright	26	52
+bright	27	54
+bright	28	56
+bright	29	58
+bright	30	60
+bright	31	62
+bright	32	64
+bright	33	66
+bright	34	68
+bright	35	70
+bright	36	72
+bright	37	74
+bright	38	76
+bright	39	78
+bright	40	80
+bright	41	82
+bright	42	84
+bright	43	86
+bright	44	88
+bright	45	90
+bright	46	92
+bright	47	94
+bright	48	96
+bright	49	98
+bright	50	100
+bright	51	102
+bright	52	104
+bright	53	106
+bright	54	108
+bright	55	110
+bright	56	112
+bright	57	114
+bright	58	116
+bright	59	118
+bright	60	120
+bright	61	122
+bright	62	124
+bright	63	126
+bright	64	128
+bright	65	130
+bright	66	132
+bright	67	134
+bright	68	136
+bright	69	138
+bright	70	140
+bright	71	142
+bright	72	144
+bright	73	146
+bright	74	148
+bright	75	150
+bright	76	152
+bright	77	154
+bright	78	156
+bright	79	158
+bright	80	160
+bright	81	162
+bright	82	164
+bright	83	166
+bright	84	168
+bright	85	170
+bright	86	172
+bright	87	174
+bright	88	176
+bright	89	178
+bright	90	180
+bright	91	182
+bright	92	184
+bright	93	186
+bright	94	188
+bright	95	190
+bright	96	192
+bright	97	194
+bright	98	196
+bright	99	198
+bright	100	200
+bright	101	202
+bright	102	204
+bright	103	206
+bright	104	208
+bright	105	210
+bright	106	212
+bright	107	214
+bright	108	216
+bright	109	218
+bright	110	220
+bright	111	222
+bright	112	224
+bright	113	226
+bright	114	228
+bright	115	230
+bright	116	232
+bright	117	234
+bright	118	236
+bright	119	238
+bright	120	240
+bright	121	242
+bright	122	244
+bright	123	246
+bright	124	248
+bright	125	250
+bright	126	252
+bright	127	254

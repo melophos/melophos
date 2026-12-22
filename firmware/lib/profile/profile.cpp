@@ -9,6 +9,8 @@
 
 namespace melophos {
 
+static_assert(limits::kMaxStrings == kFretMaxStrings, "a profile and the fret mapper hold the same strings");
+
 namespace {
 
 enum Field : uint32_t {
@@ -26,10 +28,79 @@ enum Field : uint32_t {
     kReversed = 1u << 11,
     kSerpentine = 1u << 12,
     kSchemaRef = 1u << 13,
+    kNotes = 1u << 14,
+    kGeometry = 1u << 15,
+    kLeds = 1u << 16,
 };
+
+// what a field holds, for the sentence that names a value of the wrong kind
+enum class Want : uint8_t { Text, Number, Bool, Object, Notes };
+
+struct FieldRule {
+    const char *path;
+    uint32_t bit;
+    Want want;
+};
+
+// every field the schema has. A path that is not here is an unknown field
+const FieldRule kFields[] = {
+    {"$schema", kSchemaRef, Want::Text},
+    {"id", kId, Want::Text},
+    {"name", kName, Want::Text},
+    {"type", kType, Want::Text},
+    {"notes", kNotes, Want::Object},
+    {"notes.lowest", kLowest, Want::Number},
+    {"notes.highest", kHighest, Want::Number},
+    {"geometry", kGeometry, Want::Object},
+    {"geometry.white_key_mm", kWhiteKey, Want::Number},
+    {"strings", kStrings, Want::Notes},
+    {"frets", kFrets, Want::Number},
+    {"leds", kLeds, Want::Object},
+    {"leds.layout", kLayout, Want::Text},
+    {"leds.density_per_m", kDensity, Want::Number},
+    {"leds.offset", kOffset, Want::Number},
+    {"leds.reversed", kReversed, Want::Bool},
+    {"leds.serpentine", kSerpentine, Want::Bool},
+};
+
+const char *words(Want w) {
+    switch (w) {
+        case Want::Text:
+            return "text";
+        case Want::Number:
+            return "a number";
+        case Want::Bool:
+            return "true or false";
+        case Want::Object:
+            return "an object";
+        case Want::Notes:
+        default:
+            return "a list of notes";
+    }
+}
 
 bool isWhole(double v) {
     return v == floor(v);
+}
+
+// printable ASCII without " or \, 1 to max characters. The reader takes no JSON escapes, so a quote or a backslash
+// could never be written back out the same and one byte a character keeps the bytes and the schema's characters equal
+bool printable(const char *s, size_t max) {
+    size_t n = strlen(s);
+    if (n == 0 || n > max) {
+        return false;
+    }
+    for (size_t i = 0; i < n; i++) {
+        unsigned char c = (unsigned char)s[i];
+        if (c < 0x20 || c > 0x7E || c == '"' || c == '\\') {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool validName(const char *s) {
+    return printable(s, limits::kNameMax);
 }
 
 bool validId(const char *s) {
@@ -52,145 +123,170 @@ bool validId(const char *s) {
     return !dashBefore;
 }
 
+const size_t kSchemaRefMax = 80;
+
 class ProfileSink : public JsonSink {
    public:
     Profile p{};
     uint32_t seen = 0;
     char error[96] = "";
-    bool layoutSet = false;
 
-    bool leaf(const char *path, JsonKind kind, const char *text, double num, bool flag) override {
-        if (!strcmp(path, "$schema")) {
-            return mark(kSchemaRef, path) && wantString(path, kind);
-        }
-        if (!strcmp(path, "id")) {
-            if (!mark(kId, path) || !wantString(path, kind)) {
-                return false;
-            }
-            if (!validId(text)) {
-                return fail("id must be 1 to 32 lowercase letters or digits joined by single dashes");
-            }
-            strcpy(p.id, text);
-            return true;
-        }
-        if (!strcmp(path, "name")) {
-            if (!mark(kName, path) || !wantString(path, kind)) {
-                return false;
-            }
-            size_t n = strlen(text);
-            if (n == 0 || n > limits::kNameMax) {
-                return fail("name must be 1 to 64 characters");
-            }
-            strcpy(p.name, text);
-            return true;
-        }
-        if (!strcmp(path, "type")) {
-            if (!mark(kType, path) || !wantString(path, kind)) {
-                return false;
-            }
-            if (!strcmp(text, "keyboard")) {
-                p.type = ProfileType::Keyboard;
-            } else if (!strcmp(text, "fretboard")) {
-                p.type = ProfileType::Fretboard;
-            } else {
-                return fail("type must be keyboard or fretboard");
-            }
-            return true;
-        }
-        if (!strcmp(path, "notes.lowest")) {
-            return mark(kLowest, path) && midi(path, kind, num, p.lowest);
-        }
-        if (!strcmp(path, "notes.highest")) {
-            return mark(kHighest, path) && midi(path, kind, num, p.highest);
-        }
-        if (!strcmp(path, "geometry.white_key_mm")) {
-            if (!mark(kWhiteKey, path) || !wantNumber(path, kind)) {
-                return false;
-            }
-            if (num < limits::kWhiteKeyMmMin || num > limits::kWhiteKeyMmMax) {
-                return fail("geometry.white_key_mm must be between 5 and 50");
-            }
-            p.whiteKeyCentiMm = (uint16_t)lround(num * 100.0);
-            return true;
+    // an object or a list is marked as seen even when empty, as the schema sees it: "strings":[] is a strings field
+    bool container(const char *path, bool list, bool /*empty*/) override {
+        if (!path[0]) {
+            return !list || fail("a profile must be a JSON object");
         }
         if (!strncmp(path, "strings[", 8)) {
-            if (!wantNumber(path, kind)) {
-                return false;
-            }
-            int index = atoi(path + 8);
-            if (index >= limits::kMaxStrings) {
-                return fail("strings may hold at most 8 notes");
-            }
-            seen |= kStrings;
-            if (num < 0 || num > 127 || !isWhole(num)) {
-                return fail("strings must be whole MIDI notes from 0 to 127");
-            }
-            p.strings[index] = (uint8_t)num;
-            if (index + 1 > p.stringCount) {
-                p.stringCount = (uint8_t)(index + 1);
-            }
-            return true;
+            return fail("strings must be a list of notes");  // a list or an object inside strings is not a note
         }
-        if (!strcmp(path, "frets")) {
-            if (!mark(kFrets, path) || !wantNumber(path, kind)) {
-                return false;
-            }
-            if (num < 1 || num > limits::kMaxFrets || !isWhole(num)) {
-                return fail("frets must be a whole number from 1 to 36");
-            }
-            p.frets = (uint8_t)num;
-            return true;
+        const FieldRule *r = rule(path);
+        if (r == nullptr) {
+            return unknown(path);
         }
-        if (!strcmp(path, "leds.layout")) {
-            if (!mark(kLayout, path) || !wantString(path, kind)) {
-                return false;
-            }
-            if (!strcmp(text, "per-key")) {
-                p.layout = ProfileLayout::PerKey;
-            } else if (!strcmp(text, "strip")) {
-                p.layout = ProfileLayout::Strip;
-            } else if (!strcmp(text, "grid")) {
-                p.layout = ProfileLayout::Grid;
-            } else {
-                return fail("leds.layout must be per-key, strip or grid");
-            }
-            return true;
+        if (!mark(r->bit, path)) {
+            return false;
         }
-        if (!strcmp(path, "leds.density_per_m")) {
-            if (!mark(kDensity, path) || !wantNumber(path, kind)) {
-                return false;
-            }
-            if (num < limits::kDensityMin || num > limits::kDensityMax) {
-                return fail("leds.density_per_m must be between 10 and 300");
-            }
-            p.densityDeciPerM = (uint16_t)lround(num * 10.0);
-            return true;
+        if (r->want != (list ? Want::Notes : Want::Object)) {
+            return typeError(path, words(r->want));
         }
-        if (!strcmp(path, "leds.offset")) {
-            if (!mark(kOffset, path) || !wantNumber(path, kind)) {
-                return false;
-            }
-            if (num < 0 || num > limits::kOffsetMax || !isWhole(num)) {
-                return fail("leds.offset must be a whole number from 0 to 32");
-            }
-            p.offset = (uint8_t)num;
-            return true;
+        return true;
+    }
+
+    bool leaf(const char *path, JsonKind kind, const char *text, double num, bool flag) override {
+        if (!path[0]) {
+            return fail("a profile must be a JSON object");
         }
-        if (!strcmp(path, "leds.reversed")) {
-            return mark(kReversed, path) && wantBool(path, kind) && (p.reversed = flag, true);
+        if (!strncmp(path, "strings[", 8)) {
+            return note(path, kind, num);
         }
-        if (!strcmp(path, "leds.serpentine")) {
-            return mark(kSerpentine, path) && wantBool(path, kind) && (p.serpentine = flag, true);
+        const FieldRule *r = rule(path);
+        if (r == nullptr) {
+            return unknown(path);
         }
-        snprintf(error, sizeof error, "unknown field %.40s", path);
-        return false;
+        if (!mark(r->bit, path)) {
+            return false;
+        }
+        JsonKind want = r->want == Want::Text ? JsonKind::String : r->want == Want::Bool ? JsonKind::Bool : JsonKind::Number;
+        if (kind != want || r->want == Want::Object || r->want == Want::Notes) {
+            return typeError(path, words(r->want));
+        }
+        switch (r->bit) {
+            case kSchemaRef:
+                // not stored: held to the schema's rule so a file the schema refuses is refused here too
+                return printable(text, kSchemaRefMax) ||
+                       fail("$schema must be 1 to 80 printable ASCII characters other than \" and \\");
+            case kId:
+                if (!validId(text)) {
+                    return fail("id must be 1 to 32 lowercase letters or digits joined by single dashes");
+                }
+                strcpy(p.id, text);
+                return true;
+            case kName:
+                if (!validName(text)) {
+                    return fail("name must be 1 to 64 printable ASCII characters other than \" and \\");
+                }
+                strcpy(p.name, text);
+                return true;
+            case kType:
+                if (!strcmp(text, "keyboard")) {
+                    p.type = ProfileType::Keyboard;
+                } else if (!strcmp(text, "fretboard")) {
+                    p.type = ProfileType::Fretboard;
+                } else {
+                    return fail("type must be keyboard or fretboard");
+                }
+                return true;
+            case kLowest:
+                return midi(path, num, p.lowest);
+            case kHighest:
+                return midi(path, num, p.highest);
+            case kWhiteKey:
+                if (num < limits::kWhiteKeyMmMin || num > limits::kWhiteKeyMmMax) {
+                    return fail("geometry.white_key_mm must be between 5 and 50");
+                }
+                p.whiteKeyCentiMm = (uint16_t)lround(num * 100.0);
+                return true;
+            case kFrets:
+                if (num < 1 || num > limits::kMaxFrets || !isWhole(num)) {
+                    return fail("frets must be a whole number from 1 to 36");
+                }
+                p.frets = (uint8_t)num;
+                return true;
+            case kLayout:
+                if (!strcmp(text, "per-key")) {
+                    p.layout = ProfileLayout::PerKey;
+                } else if (!strcmp(text, "strip")) {
+                    p.layout = ProfileLayout::Strip;
+                } else if (!strcmp(text, "grid")) {
+                    p.layout = ProfileLayout::Grid;
+                } else {
+                    return fail("leds.layout must be per-key, strip or grid");
+                }
+                return true;
+            case kDensity:
+                if (num < limits::kDensityMin || num > limits::kDensityMax) {
+                    return fail("leds.density_per_m must be between 10 and 300");
+                }
+                p.densityDeciPerM = (uint16_t)lround(num * 10.0);
+                return true;
+            case kOffset:
+                if (num < 0 || num > limits::kOffsetMax || !isWhole(num)) {
+                    return fail("leds.offset must be a whole number from 0 to 32");
+                }
+                p.offset = (uint8_t)num;
+                return true;
+            case kReversed:
+                p.reversed = flag;
+                return true;
+            case kSerpentine:
+                p.serpentine = flag;
+                return true;
+            default:
+                return unknown(path);
+        }
     }
 
    private:
+    const FieldRule *rule(const char *path) const {
+        for (const FieldRule &r : kFields) {
+            if (!strcmp(r.path, path)) {
+                return &r;
+            }
+        }
+        return nullptr;
+    }
+    // one note of strings. The reader gives strings[n] after the list itself, with n counting up from 0 and a
+    // list or an object in the list already refused, so each note lands at the next free index. The checks below
+    // hold that even for a path the reader never writes, so no index can fall outside the 8 notes held
+    bool note(const char *path, JsonKind kind, double num) {
+        const char *d = path + 8;
+        int index = 0;
+        while (*d >= '0' && *d <= '9' && index <= limits::kMaxStrings) {
+            index = index * 10 + (*d++ - '0');
+        }
+        if (d == path + 8 || d[0] != ']' || d[1] != '\0' || !(seen & kStrings) || index < 0 ||
+            index != p.stringCount) {
+            return fail("strings must be a list of notes");
+        }
+        if (index >= limits::kMaxStrings) {
+            return fail("strings may hold at most 8 notes");
+        }
+        if (kind != JsonKind::Number || num < 0 || num > 127 || !isWhole(num)) {
+            return fail("strings must be whole MIDI notes from 0 to 127");
+        }
+        p.strings[index] = (uint8_t)num;
+        p.stringCount = (uint8_t)(index + 1);
+        return true;
+    }
+    bool unknown(const char *path) {
+        snprintf(error, sizeof error, "unknown field %.40s", path);
+        return false;
+    }
     bool fail(const char *m) {
         snprintf(error, sizeof error, "%s", m);
         return false;
     }
+    // the reader refuses a key given twice, so this only holds the rule for a sink fed some other way
     bool mark(uint32_t bit, const char *path) {
         if (seen & bit) {
             snprintf(error, sizeof error, "%.40s appears twice", path);
@@ -203,13 +299,7 @@ class ProfileSink : public JsonSink {
         snprintf(error, sizeof error, "%.40s must be %s", path, want);
         return false;
     }
-    bool wantString(const char *path, JsonKind k) { return k == JsonKind::String || typeError(path, "text"); }
-    bool wantNumber(const char *path, JsonKind k) { return k == JsonKind::Number || typeError(path, "a number"); }
-    bool wantBool(const char *path, JsonKind k) { return k == JsonKind::Bool || typeError(path, "true or false"); }
-    bool midi(const char *path, JsonKind kind, double num, uint8_t &dest) {
-        if (!wantNumber(path, kind)) {
-            return false;
-        }
+    bool midi(const char *path, double num, uint8_t &dest) {
         if (num < 0 || num > 127 || !isWhole(num)) {
             snprintf(error, sizeof error, "%.40s must be a whole MIDI note from 0 to 127", path);
             return false;
@@ -252,7 +342,8 @@ const char *crossCheck(const Profile &p) {
         if (p.layout != ProfileLayout::Grid) {
             return "a fretboard must use the grid layout";
         }
-        if (profileLedCount(p) > limits::kFretLedsMax) {
+        int leds = profileLedCount(p);
+        if (leds < 1 || leds > limits::kFretLedsMax) {
             return "the grid needs more LEDs than the hub can drive (150)";
         }
     }
@@ -263,7 +354,9 @@ const char *crossCheck(const Profile &p) {
 
 ProfileResult parseProfile(const char *json, size_t length, Profile &out) {
     ProfileSink sink;
-    JsonLimits lim{limits::kProfileJsonBytes, 4, 64, limits::kMaxStrings + 1};
+    // strings up to 95 bytes, the reader's most, reach the field checks, so a name or a $schema a little too long
+    // gets its own message
+    JsonLimits lim{limits::kProfileJsonBytes, 4, 95, limits::kMaxStrings + 1};
     JsonResult jr = jsonWalk(json, length, lim, sink);
     if (!jr.ok) {
         return refuse(sink.error[0] ? sink.error : jr.message);
@@ -284,7 +377,7 @@ ProfileResult parseProfile(const char *json, size_t length, Profile &out) {
         if (!(sink.seen & kStrings) || !(sink.seen & kFrets)) {
             return refuse("a fretboard needs strings and frets");
         }
-        if (sink.seen & (kLowest | kHighest | kWhiteKey)) {
+        if (sink.seen & (kNotes | kGeometry)) {
             return refuse("notes and geometry belong to a keyboard");
         }
     }
@@ -320,9 +413,22 @@ KeyboardProfile toKeyboardProfile(const Profile &p) {
                            p.reversed};
 }
 
+const char *const kFretboardNotLit = "this firmware cannot light a fret bar yet";
+
+FretProfile toFretProfile(const Profile &p) {
+    FretProfile f{};
+    f.stringCount = p.stringCount;
+    memcpy(f.strings, p.strings, sizeof f.strings);
+    f.frets = p.frets;
+    f.offset = p.offset;
+    f.reversed = p.reversed;
+    f.serpentine = p.serpentine;
+    return f;
+}
+
 int profileLedCount(const Profile &p) {
     if (p.type == ProfileType::Fretboard) {
-        return (int)p.stringCount * (int)p.frets;
+        return fretLedCount(toFretProfile(p));
     }
     if (p.layout == ProfileLayout::Strip && p.densityDeciPerM == 0) {
         return 0;
@@ -381,7 +487,7 @@ bool decodeProfile(const uint8_t *in, size_t length, Profile &out) {
     p.stringCount = in[at++];
     p.frets = in[at++];
     memcpy(p.strings, in + at, limits::kMaxStrings);
-    if (!validId(p.id) || p.name[0] == '\0' || p.lowest > 127 || p.highest > 127 || p.offset > limits::kOffsetMax ||
+    if (!validId(p.id) || !validName(p.name) || p.lowest > 127 || p.highest > 127 || p.offset > limits::kOffsetMax ||
         p.stringCount > limits::kMaxStrings || p.frets > limits::kMaxFrets) {
         return false;
     }

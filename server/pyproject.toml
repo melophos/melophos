@@ -14,6 +14,7 @@ dependencies = [
     "argon2-cffi>=23.1",
     "cryptography>=45",
     "paho-mqtt>=2.1",
+    # the audio import's object storage client (app/objects.py). FastAPI's test client uses it as well
     "httpx>=0.28",
 ]
 
@@ -23,6 +24,13 @@ dev = [
     "jsonschema>=4.25",
     "ruff>=0.14",
     "mypy>=1.18",
+    # the release tests read the workflow and compose files
+    "pyyaml>=6.0",
+]
+# the video import prototype (worker/video.py). Not in the image or its lock file, see docs/song-import.md
+video = [
+    "opencv-python-headless>=4.10",
+    "numpy>=2.1",
 ]
 
 [build-system]

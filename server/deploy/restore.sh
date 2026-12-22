@@ -95,11 +95,13 @@ fi
 psql_db() { compose exec -T db psql -v ON_ERROR_STOP=1 -X -q -U "$pguser" "$@" < /dev/null; }
 compose up -d --wait db > /dev/null || fail "the database service did not start"
 # the dump is checked before anything else happens
-compose cp "$dump" db:/tmp/restore.dump > /dev/null || fail "could not copy the dump into the database service"
+# streamed in over exec, because the database service has a read-only root and `docker cp` refuses that even for
+# its /tmp, which is a tmpfs
+compose exec -T db sh -c 'cat > /tmp/restore.dump' < "$dump" > /dev/null || fail "could not copy the dump into the database service"
 compose exec -T db pg_restore --list /tmp/restore.dump < /dev/null > "$work/list" 2> "$work/list.err" || fail "the dump is not a readable backup: $(head -n 1 "$work/list.err")"
 grep -q "TABLE" "$work/list" || fail "the dump holds no tables"
 grep -v "EXTENSION" "$work/list" > "$work/list.noext" # the new database gets its extension first
-compose cp "$work/list.noext" db:/tmp/restore.list > /dev/null || fail "could not copy the list into the database service"
+compose exec -T db sh -c 'cat > /tmp/restore.list' < "$work/list.noext" > /dev/null || fail "could not copy the list into the database service"
 
 printf 'This replaces the database "%s" with the backup of %s. The current one is kept under another name. Type yes to go on: ' "$pgdb" "$(sed -n 's/^created=//p' "$prefix.version")"
 read -r answer

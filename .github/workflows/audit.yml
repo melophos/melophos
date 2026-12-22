@@ -1,0 +1,120 @@
+# checks every lock file against the public advisory databases. it runs on each pull request and once a week,
+# because an advisory can be published for a package that has not changed in months
+
+name: Dependency audit
+
+on:
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: audit-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  cargo:
+    name: Audit (cargo)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # the tool is built once per version and kept, since building it takes several minutes
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: cargo-audit
+        with:
+          path: ~/.cargo/bin/cargo-audit
+          key: cargo-audit-0.23.0-${{ runner.os }}
+      # built outside core/ so the engine's toolchain file does not decide the tool's compiler
+      - run: cargo install cargo-audit --version 0.23.0 --locked
+        if: steps.cargo-audit.outputs.cache-hit != 'true'
+        working-directory: ${{ runner.temp }}
+      # a yanked crate fails the job too: the engine has few dependencies, so each one is worth a look.
+      # when cargo audit cannot reach the crates.io index or look a crate up there, it only prints a message and
+      # passes without the yanked check. so those messages fail the job here. it prints them only when it is not quiet
+      - name: Audit the engine's lock file
+        working-directory: core
+        run: |
+          set -o pipefail
+          cargo audit --deny yanked --file Cargo.lock 2>&1 | tee "$RUNNER_TEMP/cargo-audit.log"
+          if grep -qE "couldn't (update crates\.io index|open crates\.io index|check if the package is yanked)" "$RUNNER_TEMP/cargo-audit.log"; then
+            echo "::error::cargo audit could not check every crate against the crates.io index, so a yanked crate could pass"
+            exit 1
+          fi
+
+  npm:
+    name: Audit (npm ${{ matrix.folder }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        folder: [studio, site, discord/worker, core/wasm/package, firmware/installer/e2e]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+      # reads the lock file only, so nothing is installed and no install script runs
+      - run: npm audit --audit-level=high --package-lock-only
+        working-directory: ${{ matrix.folder }}
+
+  pip:
+    name: Audit (pip)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+      # the audit tool itself comes from a hashed lock, so a changed download stops here
+      - run: python -m pip install --require-hashes --no-deps -r .github/audit/requirements.lock
+      # Dependabot moves requirements.in but cannot rebuild the lock beside it, so the lock is made again here with
+      # the pinned uv and any difference fails the job, as the server's locks are checked in ci.yml
+      - name: Audit tool lock matches requirements.in
+        if: ${{ !cancelled() }}
+        run: |
+          pip install uv==0.13.9
+          .github/audit/lock.sh
+          git diff --exit-code -- .github/audit/requirements.lock
+      # each audit runs even when an earlier one failed, so one run reports every finding.
+      # every lock is audited before the step fails, so one finding never hides another.
+      # without --strict, pip-audit lists a package it cannot look up as skipped and still passes
+      - name: Server lock files
+        if: ${{ !cancelled() }}
+        run: |
+          rc=0
+          for lock in requirements.lock requirements-build.lock requirements-engine.lock requirements-dev.lock; do
+            echo "auditing server/$lock"
+            pip-audit --progress-spinner off --strict --require-hashes --disable-pip -r "server/$lock" || rc=1
+          done
+          exit "$rc"
+      - name: Audit tool lock file
+        if: ${{ !cancelled() }}
+        run: pip-audit --progress-spinner off --strict --require-hashes --disable-pip -r .github/audit/requirements.lock
+      - name: Discord development requirements
+        if: ${{ !cancelled() }}
+        run: pip-audit --progress-spinner off --strict -r discord/requirements-dev.txt
+      - name: Workflow test requirements
+        if: ${{ !cancelled() }}
+        run: pip-audit --progress-spinner off --strict -r .github/tests/requirements.txt
+      # the tools the firmware CI job installs: platformio and what the signing, profile and contract checks need
+      - name: Firmware CI tools
+        if: ${{ !cancelled() }}
+        run: pip-audit --progress-spinner off --strict -r firmware/tools/requirements-ci.txt
+      # the exact versions pinned in client/constraints.txt, the development tools included
+      - name: Client
+        if: ${{ !cancelled() }}
+        run: pip-audit --progress-spinner off --strict --disable-pip --no-deps -r client/constraints.txt

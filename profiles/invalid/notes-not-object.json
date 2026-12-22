@@ -1,0 +1,1 @@
+{ "id": "notes-list", "name": "Notes given as a list", "type": "keyboard", "notes": [21, 108], "geometry": { "white_key_mm": 23.5 }, "leds": { "layout": "per-key" } }

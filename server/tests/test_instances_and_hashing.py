@@ -19,7 +19,7 @@ from fastapi.testclient import TestClient
 from app import accounts as accounts_module
 from app.main import create_app
 
-from .helpers import PASSWORD, new_hub, sign_up
+from .helpers import PASSWORD, PROXY_PEER, new_hub, sign_up
 from .test_limits_and_deletion import parallel
 
 DEPLOY = Path(__file__).resolve().parents[1] / "deploy"
@@ -28,7 +28,8 @@ DEPLOY = Path(__file__).resolve().parents[1] / "deploy"
 @pytest.fixture()
 def proxied(settings):
     with TestClient(
-        create_app(replace(settings, trusted_proxy_hops=1, trusted_proxy_cidrs=["10.0.0.0/8"]))
+        create_app(replace(settings, trusted_proxy_hops=1, trusted_proxy_cidrs=["10.0.0.0/8"])),
+        client=PROXY_PEER,
     ) as c:
         yield c
 
@@ -188,7 +189,8 @@ def test_a_known_household_is_served_while_strangers_saturate_the_gate(settings,
 
     monkeypatch.setattr(security, "HASH_WAIT_SECONDS", 0.3)
     with TestClient(
-        create_app(replace(settings, trusted_proxy_hops=1, trusted_proxy_cidrs=["10.0.0.0/8"]))
+        create_app(replace(settings, trusted_proxy_hops=1, trusted_proxy_cidrs=["10.0.0.0/8"])),
+        client=PROXY_PEER,
     ) as c:
         sign_up(c, "home@example.test")
         assert (

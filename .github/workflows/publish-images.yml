@@ -3,10 +3,9 @@ name: Publish images
 # builds the server and broker images for amd64 and arm64 (the Raspberry Pi 5 is arm64). It signs them without a stored
 # key and attaches build provenance and a software bill of materials. Then it prepares the release files for the
 # one-command install. It runs only for a version tag in the real repository. It never runs for a branch, a fork or a
-# pull request. The release it creates is a DRAFT that a maintainer publishes by hand. It cannot run until the
-# repository is pushed, so nothing here has run yet. The tag ruleset and the protected release environment are
-# repository settings made before the first tag, because a workflow cannot defend itself against an edit at the tagged
-# commit.
+# pull request. The release it creates is a DRAFT that a maintainer publishes by hand. It ran for v0.1.0 and its last
+# run made that draft on 27 November 2026. The tag ruleset and the protected release environment are repository
+# settings, because a workflow cannot defend itself against an edit at the tagged commit.
 
 on:
   push:
@@ -39,6 +38,8 @@ jobs:
           REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
           SHA: ${{ github.sha }}
+          # the addresses allowed to tag a release. unset means nobody, so the gate refuses
+          RELEASE_TAGGER_EMAILS: ${{ vars.RELEASE_TAGGER_EMAILS }}
         run: .github/scripts/verify-release.sh
 
   # the protected `release` environment asks its required reviewers before anything below this job runs

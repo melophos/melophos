@@ -8,6 +8,7 @@
 #include <unity.h>
 
 #include <chrono>
+#include <memory>
 #include <random>
 #include <string>
 #include <vector>
@@ -85,16 +86,196 @@ void test_fuzz_ble_packets_through_the_link() {
         FakeBlePort port;
         GuideSet guides;
         BleMidiLink link(port, guides);
-        link.onConnect();
-    link.onEncrypted(true);
-        link.onSubscribe(true);
+        PeerAddr host;
+        host.bytes[0] = 0xC0;
+        host.bytes[5] = 1;
+        link.openPairing(0);
+        TEST_ASSERT_TRUE(link.onPeerConnect(1, host, 1) == BleMidiLink::Peer::Waiting);
+        link.onPeerEncrypted(1);
+        TEST_ASSERT_TRUE(link.acceptWaiting());
+        link.onPeerSubscribe(1, true);
         for (int k = 0; k < 8; k++) {
             auto v = noise(rng, 64);
-            link.onReceive(v.data(), v.size(), (uint32_t)iteration);
+            link.onPeerReceive(1, v.data(), v.size(), (uint32_t)iteration);
             if (rng() % 3 == 0) {
                 link.queueOut(NoteEvent{(uint32_t)rng(), (uint8_t)rng(), (uint8_t)rng(), (uint8_t)rng(), NoteSource::UsbMidi});
                 link.pump();
             }
+        }
+        for (uint16_t h : port.sentTo) {
+            TEST_ASSERT_EQUAL(1, h);  // only ever to the host's own connection
+        }
+    }
+}
+
+// configuration descriptors from a hostile or broken device: the walk never reads past what arrived and only
+// reports MIDI for a bulk IN endpoint
+void test_fuzz_usb_config_descriptors() {
+    static const uint8_t kKeyboard[] = {
+        9, 2, 101, 0, 2, 1, 0, 0x80, 50, 9, 4, 0, 0, 0, 1, 1, 0, 0, 9, 0x24, 1, 0, 1, 9, 0, 1, 1,
+        9, 4, 1, 0, 2, 1, 3, 0, 0, 7, 0x24, 1, 0, 1, 65, 0, 6, 0x24, 2, 1, 1, 0, 6, 0x24, 2, 2, 2, 0,
+        9, 0x24, 3, 1, 3, 1, 2, 1, 0, 9, 0x24, 3, 2, 4, 1, 1, 1, 0, 9, 5, 0x01, 2, 64, 0, 0, 0, 0,
+        5, 0x25, 1, 1, 1, 9, 5, 0x82, 2, 64, 0, 0, 0, 0, 5, 0x25, 1, 1, 3};
+    FUZZ_LOOP(rng) {
+        std::vector<uint8_t> v;
+        if (rng() % 2) {
+            v.assign(kKeyboard, kKeyboard + sizeof kKeyboard);
+            int edits = 1 + (int)(rng() % 6);
+            for (int k = 0; k < edits; k++) {
+                v[rng() % v.size()] = (uint8_t)rng();
+            }
+            v.resize(rng() % (v.size() + 1));
+            // most of the time wTotalLength matches what arrived, so the walk runs to the very last byte. Left as
+            // it was, the header check turned away all but about 1.5 percent of these
+            if (v.size() >= 4 && rng() % 8 != 0) {
+                v[2] = (uint8_t)(v.size() & 0xFF);
+                v[3] = (uint8_t)(v.size() >> 8);
+            }
+        } else {
+            v = noise(rng, 300);
+        }
+        UsbMidiEndpoint ep;
+        // a heap block of exactly the bytes that arrived and none for an empty read, so a read even one byte past
+        // the end trips the address sanitiser
+        std::unique_ptr<uint8_t[]> exact(v.empty() ? nullptr : new uint8_t[v.size()]);
+        if (!v.empty()) {
+            memcpy(exact.get(), v.data(), v.size());
+        }
+        UsbOpen r = scanMidiEndpoint(exact.get(), v.size(), ep);
+        if (r == UsbOpen::Midi) {
+            TEST_ASSERT_TRUE((ep.address & 0x80) != 0);
+        }
+    }
+}
+
+// the host port under random plug, open, fault-line and time events: VBUS is off whenever the state says it
+// is. A fault line that never changes takes two full cool-downs to latch the port
+void test_fuzz_usb_host_state_machine() {
+    FUZZ_LOOP(rng) {
+        FakeClock clock;
+        FakePower power;
+        FakeUsbPort port;
+        UsbHostFsm fsm(clock, power, port);
+        fsm.begin();
+        bool line = false;
+        for (int k = 0; k < 400; k++) {
+            switch (rng() % 8) {
+                case 0: fsm.onDeviceAttached(); break;
+                case 1: fsm.onDeviceDetached(); break;
+                case 2: fsm.onOpened((UsbOpen)(rng() % 3)); break;
+                case 3: line = !line; break;
+                case 4: fsm.clearFault(); break;
+                case 5: fsm.setPowerAllowed(rng() % 4 != 0); break;
+                default: clock.advance((uint32_t)(rng() % 4000)); break;
+            }
+            fsm.onFaultLine(line);
+            fsm.tick();
+            UsbState st = fsm.state();
+            if (st == UsbState::Off || st == UsbState::PowerCycle || st == UsbState::Overcurrent || st == UsbState::Latched) {
+                TEST_ASSERT_FALSE(power.on);
+            }
+        }
+    }
+    // a fault line held low from the first pass, read every millisecond: latching takes three power-ups
+    FakeClock clock;
+    FakePower power;
+    FakeUsbPort port;
+    UsbHostFsm fsm(clock, power, port);
+    fsm.begin();
+    uint32_t start = clock.now;
+    while (fsm.state() != UsbState::Latched && clock.now - start < 60000) {
+        fsm.onFaultLine(true);
+        clock.advance(1);
+        fsm.tick();
+    }
+    TEST_ASSERT_TRUE(fsm.state() == UsbState::Latched);
+    TEST_ASSERT_TRUE(clock.now - start >= 2 * UsbHostFsm::kOvercurrentCoolMs);
+}
+
+// random connection events from several devices, handle 0 among them: the trusted and waiting handles stay
+// valid and distinct and nothing is subscribed without a connection. Lost disconnects come too: the hub never
+// ends a link it still counts on and the check against the stack leaves no dropped link counted. Lost events of
+// any kind are followed by a check that ends every connection the hub does not know. The hub advertises exactly
+// while it can take a device
+void test_fuzz_ble_peer_events() {
+    FUZZ_LOOP(rng) {
+        FakeBlePort port;
+        GuideSet guides;
+        BleMidiLink link(port, guides);
+        link.begin();
+        static const uint16_t handles[] = {0, 1, 2, 0x0EFF, 0x0F00, BleMidiLink::kNoHandle};
+        for (int k = 0; k < 200; k++) {
+            uint16_t h = handles[rng() % 6];
+            PeerAddr a;
+            a.bytes[0] = 0xC0;
+            a.bytes[5] = (uint8_t)(rng() % 4);
+            size_t endedBefore = port.ended.size();
+            bool checked = false;
+            bool reconciled = false;
+            switch (rng() % 13) {
+                case 11: link.tick((uint32_t)k * 1000); break;
+                case 12: {
+                    // events were lost: the stack holds some random set of connections
+                    port.live.clear();
+                    for (uint16_t c : {(uint16_t)0, (uint16_t)1, (uint16_t)2}) {
+                        if (rng() % 2) {
+                            port.live.push_back(BleLinkInfo{c, rng() % 2 == 0, a});
+                        }
+                    }
+                    link.onEventsDropped(1);
+                    reconciled = link.reconcile();
+                    break;
+                }
+                case 0: link.openPairing((uint32_t)k); break;
+                case 1:
+                    // the stack holds a live link on this handle again
+                    port.gone.erase(std::remove(port.gone.begin(), port.gone.end(), h), port.gone.end());
+                    link.onPeerConnect(h, a, (uint32_t)k);
+                    break;
+                case 2: link.onPeerDisconnect(h); break;
+                case 3: link.onPeerEncrypted(h); break;
+                case 4: link.onPeerSubscribe(h, rng() % 2); break;
+                case 5: link.acceptWaiting(); break;
+                case 6: link.expireWaiting((uint32_t)k * 1000); break;
+                case 7: {
+                    auto v = noise(rng, 20);
+                    link.onPeerReceive(h, v.data(), v.size(), (uint32_t)k);
+                    break;
+                }
+                case 8: port.gone.push_back(h); break;  // a link drops and its disconnect event is lost
+                case 9:
+                    link.checkLinks();
+                    checked = true;
+                    break;
+                default: link.onPeerIdentity(h, a); break;
+            }
+            uint16_t t = link.trustedHandle();
+            uint16_t w = link.waitingHandle();
+            // the hub never ends the link it trusts or the one that waits
+            for (size_t e = endedBefore; e < port.ended.size(); e++) {
+                TEST_ASSERT_TRUE(port.ended[e] != t && port.ended[e] != w);
+            }
+            // after the check no link the stack has dropped is still counted
+            if (checked || reconciled) {
+                TEST_ASSERT_TRUE(t == BleMidiLink::kNoHandle || port.linkUp(t));
+                TEST_ASSERT_TRUE(w == BleMidiLink::kNoHandle || port.linkUp(w));
+            }
+            // after lost events every connection the hub does not know has been ended
+            if (reconciled) {
+                for (const BleLinkInfo &l : port.live) {
+                    bool known = l.handle == t || l.handle == w;
+                    bool endedNow = std::find(port.ended.begin() + (long)endedBefore, port.ended.end(), l.handle) != port.ended.end();
+                    TEST_ASSERT_TRUE(known != endedNow);
+                    // a link kept in the trusted place is one whose identity the owner accepted
+                    TEST_ASSERT_TRUE(l.handle != t || link.accepted().contains(l.id));
+                }
+            }
+            TEST_ASSERT_EQUAL(w == BleMidiLink::kNoHandle && (t == BleMidiLink::kNoHandle || link.pairingOpen()), link.advertising());
+            TEST_ASSERT_TRUE(t == BleMidiLink::kNoHandle || t <= BleMidiLink::kMaxHandle);
+            TEST_ASSERT_TRUE(w == BleMidiLink::kNoHandle || w <= BleMidiLink::kMaxHandle);
+            TEST_ASSERT_TRUE(t == BleMidiLink::kNoHandle || t != w);
+            TEST_ASSERT_TRUE(!link.subscribed() || link.connected());
+            TEST_ASSERT_TRUE(!link.active() || t != BleMidiLink::kNoHandle);
         }
     }
 }
@@ -354,6 +535,9 @@ int main() {
     RUN_TEST(test_fuzz_midi_byte_stream);
     RUN_TEST(test_fuzz_usb_packets);
     RUN_TEST(test_fuzz_ble_packets_through_the_link);
+    RUN_TEST(test_fuzz_usb_config_descriptors);
+    RUN_TEST(test_fuzz_usb_host_state_machine);
+    RUN_TEST(test_fuzz_ble_peer_events);
     RUN_TEST(test_fuzz_profile_json_never_yields_an_unsafe_profile);
     RUN_TEST(test_fuzz_profile_commands_and_hostile_flash);
     RUN_TEST(test_fuzz_practice_engine_and_hub);

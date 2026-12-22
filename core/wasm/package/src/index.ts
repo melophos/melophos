@@ -35,7 +35,7 @@ export interface FollowConfig {
   windowMs?: number;
   /** Chord groups ahead of the player's place a press may be matched to without a search, from 4 to 256. */
   band?: number;
-  /** A silence longer than this re-anchors the clock at the next note. */
+  /** A silence longer than this re-anchors the clock at the next note, from 500 to 60 000. */
   pauseMs?: number;
   /** Expected notes this close to the first of a chord form one group. */
   chordMs?: number;
@@ -75,8 +75,9 @@ export const DEFAULT_CONFIG: Readonly<Required<FollowConfig>> = Object.freeze({
 export const MAX_EXPECTED = 100_000;
 /**
  * The most presses in one session or one `follow` call: six hours at ten a second.
- * A page that follows this many keeps the module's memory at its peak for the life
- * of the page, since WebAssembly memory never shrinks (about 25 MB, see the README).
+ * A `follow` call takes at most this many jumps too. A page that follows this many
+ * presses keeps the module's memory at its peak for the life of the page, since
+ * WebAssembly memory never shrinks (about 25 MB, see the README).
  */
 export const MAX_PLAYED = 216_000;
 
@@ -218,21 +219,27 @@ function field(item: object, key: string, name: string): unknown {
   }
 }
 
+/** The length of a caller's array, read once: a Proxy could give a small length to the limit check and a larger one to the copy. */
+function lengthOf(list: unknown[], name: string): number {
+  return whole(field(list, "length", `${name}.length`), `${name}.length`, 0, U32_MAX);
+}
+
 function split(list: unknown, name: string, limit: number): [Uint32Array, Uint8Array, Uint8Array] {
   if (!Array.isArray(list)) {
     throw new ScoringError(`${name} must be an array of notes, got ${list === null ? "null" : typeof list}`);
   }
-  if (list.length > limit) {
-    throw new ScoringError(`${name} has ${String(list.length)} notes, the limit is ${String(limit)}`);
+  const count = lengthOf(list, name);
+  if (count > limit) {
+    throw new ScoringError(`${name} has ${String(count)} notes, the limit is ${String(limit)}`);
   }
-  const times = new Uint32Array(list.length);
-  const pitches = new Uint8Array(list.length);
-  const hands = new Uint8Array(list.length);
+  const times = new Uint32Array(count);
+  const pitches = new Uint8Array(count);
+  const hands = new Uint8Array(count);
   let labelled = false;
   // a plain loop, so a hole in a sparse array is seen and not skipped
-  for (let i = 0; i < list.length; i++) {
+  for (let i = 0; i < count; i++) {
     const at = `${name}[${String(i)}]`;
-    const n: unknown = list[i];
+    const n = field(list, String(i), at);
     if (n === null || typeof n !== "object") {
       throw new ScoringError(`${at} must be a note { tMs, note }, got ${n === null ? "null" : typeof n}`);
     }
@@ -257,7 +264,7 @@ function settings(config: FollowConfig | undefined): Uint32Array {
   return Uint32Array.of(
     whole(c.windowMs, "windowMs", 1, 10_000),
     whole(c.band, "band", 4, 256),
-    whole(c.pauseMs, "pauseMs", 500, U32_MAX),
+    whole(c.pauseMs, "pauseMs", 500, 60_000),
     whole(c.chordMs, "chordMs", 0, 1000),
     whole(c.relocateAfter, "relocateAfter", 2, 8),
   );
@@ -280,12 +287,20 @@ function jumpList(session: Session | undefined): Uint32Array {
   const jumps: unknown = session === undefined || session === null ? undefined : field(session, "jumps", "jumps");
   if (jumps === undefined || jumps === null) return new Uint32Array(0);
   if (!Array.isArray(jumps)) throw new ScoringError("jumps must be an array of { beforePress, toMs }");
-  const out = new Uint32Array(jumps.length * 2);
-  jumps.forEach((jump: unknown, i) => {
-    if (jump === null || typeof jump !== "object") throw new ScoringError(`jumps[${i}] must be { beforePress, toMs }`);
-    out[2 * i] = whole(field(jump, "beforePress", `jumps[${i}].beforePress`), `jumps[${i}].beforePress`, 0, U32_MAX);
-    out[2 * i + 1] = whole(field(jump, "toMs", `jumps[${i}].toMs`), `jumps[${i}].toMs`, 0, U32_MAX);
-  });
+  // checked before the copy is allocated: a sparse array can claim billions of items while holding none
+  const count = lengthOf(jumps, "jumps");
+  if (count > MAX_PLAYED) {
+    throw new ScoringError(`jumps has ${String(count)} jumps, the limit is ${String(MAX_PLAYED)}`);
+  }
+  const out = new Uint32Array(count * 2);
+  // a plain loop, so a hole is refused and not left as a jump to 0 ms before press 0
+  for (let i = 0; i < count; i++) {
+    const at = `jumps[${String(i)}]`;
+    const jump = field(jumps, String(i), at);
+    if (jump === null || typeof jump !== "object") throw new ScoringError(`${at} must be { beforePress, toMs }`);
+    out[2 * i] = whole(field(jump, "beforePress", `${at}.beforePress`), `${at}.beforePress`, 0, U32_MAX);
+    out[2 * i + 1] = whole(field(jump, "toMs", `${at}.toMs`), `${at}.toMs`, 0, U32_MAX);
+  }
   return out;
 }
 

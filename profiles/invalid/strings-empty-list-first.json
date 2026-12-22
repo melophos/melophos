@@ -1,0 +1,1 @@
+{ "id": "list-first", "name": "An empty list before the notes", "type": "fretboard", "strings": [[], 40], "frets": 12, "leds": { "layout": "grid" } }

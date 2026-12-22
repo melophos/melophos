@@ -2,6 +2,7 @@
 
 #include "ble_midi_esp.h"
 #include "audiogate.h"
+#include "console.h"
 #include "hub.h"
 #include "inlet.h"
 #include "inputs.h"
@@ -16,7 +17,6 @@
 #include "outputguard.h"
 #include "notebus.h"
 #include "practice.h"
-#include "profilecmd.h"
 #include "profilestore.h"
 #include "render.h"
 #include "recordpair.h"
@@ -30,11 +30,6 @@ class ArduinoClock : public Clock {
    public:
     uint32_t nowMs() const override { return millis(); }
 };
-
-// a short piece for bring-up: C major up one octave, a beat apart. Lessons
-// from the Studio arrive in a later issue
-const LessonStep kBringUpScale[] = {{0, 1, {60}, 0},  {4, 1, {62}, 0},  {8, 1, {64}, 0},  {12, 1, {65}, 0},
-                                    {16, 1, {67}, 0}, {20, 1, {69}, 0}, {24, 1, {71}, 0}, {28, 1, {72}, 0}};
 
 ArduinoClock appClock;
 NoteBus noteBus;
@@ -67,8 +62,7 @@ NoteTap sessionTap;
 PartitionFlash profileFlash;
 PartitionFlash stateFlash;
 PartitionFlash outboxFlash;
-ProfileStore profileStore(profileFlash);
-PracticeSettings practiceSettings;
+ProfileStore profileStore(profileFlash, &appClock);  // the clock makes the save and switch rate limits apply
 RenderSettings renderSettings;
 
 // the two readings, calibrated, in millivolts on the pin. SENSE_VIN is -1 where it is not fitted
@@ -133,111 +127,48 @@ StatusInfo makeStatus(const char *profileId, const InputStatus &in) {
     return s;
 }
 
-void useActiveProfile() {
-    Profile p = profileStore.activeOrDefault();
-    hub.setProfile(toKeyboardProfile(p));
-}
-
-void handlePracticeCommand(const char *text) {
-    char message[96] = "";
-    if (!strcmp(text, "off")) {
-        hub.engine().stop();
-    } else if (!strcmp(text, "calm on") || !strcmp(text, "calm off")) {
-        practiceSettings.reducedMotion = text[6] == 'n';
-        hub.setReducedMotion(practiceSettings.reducedMotion);  // live: a session in progress changes at once
-    } else {
-        Mode mode = !strcmp(text, "melody") ? Mode::Melody : !strcmp(text, "rhythm") ? Mode::Rhythm
-                                                          : !strcmp(text, "listen") ? Mode::Listen : Mode::Off;
-        if (mode == Mode::Off ||
-            !hub.engine().start(mode, Lesson{kBringUpScale, sizeof kBringUpScale / sizeof kBringUpScale[0]},
-                                practiceSettings, millis(), message, sizeof message)) {
-            Serial.printf("practice: %s\n", message[0] ? message : "use melody, rhythm, listen, off, calm on or calm off");
-        }
-    }
-}
-
-// until a transport for the Studio exists, commands also arrive as lines on
-// the serial port: "profile list", "profile switch <id>", "practice melody"
-char serialLine[4200];  // a base64 certificate authority is the longest line
-size_t serialLength = 0;
-bool serialOverflow = false;
-
-void handleLine(char *line, size_t length) {
-    line[length] = '\0';
-    if (length > 8 && !memcmp(line, "profile ", 8)) {
-        char reply[1200];  // eight profiles with 64 character names fit
-        bool changed = false;
-        handleProfileCommand(profileStore, line + 8, length - 8, reply, sizeof reply, &changed);
-        Serial.println(reply);
-        if (changed) {
-            useActiveProfile();
-        }
-    } else if (length > 9 && !memcmp(line, "practice ", 9)) {
-        handlePracticeCommand(line + 9);
-    } else if (length > 10 && !memcmp(line, "provision ", 10)) {
-        char reply[300];
-        network.provision(line + 10, length - 10, reply, sizeof reply);
-        Serial.println(reply);
+// what the console asks of the board. The console (lib/console) parses each line and answers. These are the
+// steps that need the network, Bluetooth, audio or the buzzer
+class BoardConsole : public ConsoleBoard {
+   public:
+    void println(const char *text) override { Serial.println(text); }
+    void provision(const char *args, size_t length, char *reply, size_t cap) override {
+        network.provision(args, length, reply, cap);
         buzzer.setSoundOn(network.soundOn());  // a provisioning command may have cleared everything
         hub.setInsecure(network.insecure());
         refreshSupplyCeiling(inletGate.present());  // a new supply rating lowers the LED ceiling now, not at the next restart
-    } else if (!strcmp(line, "factory-reset")) {
+    }
+    bool factoryReset() override {
         // the owner's Wi-Fi (and the Wi-Fi driver's own copy), broker, identity and certificate authority, every
-        // stored profile and the saved last session. The boot counter and the update version floor stay: they
-        // must never go backwards
+        // stored profile and the saved last session. The boot counter and the update version floor stay. The floor
+        // never goes backwards and the boot counter never goes back under an identity the server knows
         buzzer.setSoundOn(false);  // off at once, before the erase that can block for seconds
         network.forgetEverything();
-        bool erased = network.factoryReset(profileFlash, outboxFlash);
-        Serial.println(erased ? "factory reset done: restart the hub" : "factory reset: some flash could not be erased, restart the hub and try again");
-    } else if (!strcmp(line, "audio on") || !strcmp(line, "audio off")) {
-        char reply[300];
-        audio.request(line[7] == 'n', inletGate.present(), reply, sizeof reply);
-        guard.setAudioActive(audio.on());  // a lower LED ceiling while audio runs
-        Serial.println(reply);  // the same JSON the Studio will get over its transport
-    } else if (!strcmp(line, "ble pair")) {
-        ble.openPairing();
-        Serial.println("ble: pairing is open for two minutes");
-    } else if (!strcmp(line, "sound on") || !strcmp(line, "sound off")) {
-        bool on = line[6] == 'o' && line[7] == 'n';
-        bool stored = network.setSoundOn(on);  // the buzzer follows what was stored: a failed write leaves it off
-        Serial.println(applySoundCommand(buzzer, on, stored));
-    } else if (length > 11 && !memcmp(line, "aux length ", 11)) {
-        // takes effect after a restart: FastLED is told the strip's length once, at start-up
-        const char *why = "";
-        uint32_t n = 0;
-        if (!parseUnsigned(line + 11, (uint32_t)kAuxLedsMax, n)) {  // digits only, the whole argument, range checked before any cast
-            Serial.println("aux: the length must be a whole number from 0 to the longest strip the hub supports, for example `aux length 60`");
-        } else if (network.setAuxLength((uint16_t)n, &why)) {
-            Serial.println("aux: saved. Restart the hub for the new length to be used");
-        } else {
-            Serial.println(why);
-        }
-    } else if (!strcmp(line, "ble accept")) {
-        ble.acceptWaiting();
-    } else if (!strcmp(line, "queue clear-stale")) {
-        network.clearStale();
-    } else if (!strcmp(line, "unclaim")) {
-        network.unclaim();  // the answer is printed by the network task
-    } else if (!strcmp(line, "update")) {
-        Serial.printf("update: %s\n", ota.checkNow(MELOPHOS_VERSION_NUMBER));
+        ble.forgetAccepted();  // the accepted Bluetooth hosts in memory and every bond, so no later accept writes them back
+        return network.factoryReset(profileFlash, outboxFlash);
     }
-}
+    void audio(bool on, char *reply, size_t cap) override {
+        ::audio.request(on, inletGate.present(), reply, cap);
+        guard.setAudioActive(::audio.on());  // a lower LED ceiling while audio runs
+    }
+    bool blePair() override { return ble.openPairing(); }
+    void bleAccept() override { ble.acceptWaiting(); }
+    const char *sound(bool on) override {
+        bool stored = network.setSoundOn(on);  // the buzzer follows what was stored: a failed write leaves it off
+        return applySoundCommand(buzzer, on, stored);
+    }
+    bool setAuxLength(uint16_t length, const char **why) override { return network.setAuxLength(length, why); }
+    void clearStale() override { network.clearStale(); }
+    void unclaim() override { network.unclaim(); }
+    const char *update() override { return ota.checkNow(MELOPHOS_VERSION_NUMBER); }
+};
+BoardConsole boardConsole;
+Console console(boardConsole, profileStore, hub, appClock);
 
 void pollSerialCommands() {
     // at most 256 bytes a pass, so a stream on the serial port cannot hold the lights up
     for (int budget = 0; budget < 256 && Serial.available() > 0; budget++) {
-        int c = Serial.read();
-        if (c == '\n' || c == '\r') {
-            if (!serialOverflow) {
-                handleLine(serialLine, serialLength);
-            }
-            serialLength = 0;
-            serialOverflow = false;
-        } else if (serialLength < sizeof serialLine - 1) {
-            serialLine[serialLength++] = (char)c;
-        } else {
-            serialOverflow = true;  // too long: the whole line is dropped
-        }
+        console.feed((char)Serial.read());
     }
 }
 
@@ -313,7 +244,7 @@ void setup() {
     hub.setListener(&sessionTap);
     hub.engine().setExternalGuides(&bleGuides);
     ble.begin(bleGuides);
-    useActiveProfile();
+    console.applyActiveProfile();
     beginInputs(noteBus);
     network.begin(noteBus, stateFlash, outboxFlash);
     hub.setInsecure(network.insecure());
@@ -327,8 +258,11 @@ void loop() {
     pollInputs();
     pollSerialCommands();
     ble.poll();
+    setBleMidiActive(ble.active());
     buzzer.tick();
     hub.step();
+    console.poll();  // the score, once, when a lesson ends
+    profileStore.tick();  // keeps the save and switch limits' time stamps fresh across the millisecond wrap
     {
         char notice[300];
         static uint32_t lastRailMs = 0;
@@ -349,8 +283,8 @@ void loop() {
     }
     InputStatus in = inputStatus();
     Mode mode = hub.engine().mode();
-    char profileId[limits::kIdMax + 1] = "piano-88";
-    profileStore.activeId(profileId, sizeof profileId);
+    char profileId[limits::kIdMax + 1];
+    profileStore.keysProfileId(profileId, sizeof profileId);  // the profile the keys run, the same one `list` names
     network.setContext(profileId,
                        mode == Mode::Melody ? "melody" : mode == Mode::Rhythm ? "rhythm" : mode == Mode::Listen ? "listen" : "free",
                        makeStatus(profileId, in));

@@ -1,0 +1,1 @@
+{ "id": "exponent", "name": "White key width with an exponent", "type": "keyboard", "notes": { "lowest": 21, "highest": 108 }, "geometry": { "white_key_mm": 2.35e1 }, "leds": { "layout": "per-key" } }

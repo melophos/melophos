@@ -33,6 +33,12 @@ struct Lesson {
 // refuses a lesson that came from outside and would index out of range.
 bool validateLesson(const Lesson &lesson, char *message, size_t cap);
 
+// the rule for one step, in the words both refusals use: validateLesson refuses a lesson with any other step and the
+// serial loader refuses such a step as it is typed, adding how to type one. A key is pressed once per step, so a
+// step names each note once
+extern const char kStepRule[];
+bool stepFollowsRule(const LessonStep &step);
+
 struct PracticeSettings {
     uint16_t bpm = 80;           // 30 to 240
     uint16_t windowMs = 200;     // rhythm: accepted distance from the target, 50 to 500

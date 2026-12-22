@@ -27,8 +27,9 @@ export interface StudioClaim {
 
 
 const t = (file: string, title: string): Check => ({ test: { file, title } });
-// every way a Studio file can start a request to an address: a call, a stream, a socket, a beacon, an image or a script
-const REQUEST = "\\bfetch\\b|XMLHttpRequest|sendBeacon|WebSocket|EventSource|new Image\\(|importScripts|\\.src\\s*=|createElement\\([\"'`]script";
+// every way a Studio file can start a request to an address: a call, a stream, a socket, a peer connection, a beacon, an
+// image or a script
+const REQUEST = "\\bfetch\\b|XMLHttpRequest|sendBeacon|WebSocket|RTCPeerConnection|EventSource|new Image\\(|importScripts|\\.src\\s*=|createElement\\([\"'`]script";
 
 export const STUDIO_CLAIMS: StudioClaim[] = [
   {
@@ -139,11 +140,23 @@ export const STUDIO_CLAIMS: StudioClaim[] = [
     id: "network",
     title: "What it sends",
     kind: "built",
-    text: "The Studio is built to send a request only to the server address you type in its settings, apart from loading its own files and updates from its host. It is built to send nothing to any other address and nothing at all until you link a server.",
+    text: "The Studio is built to send a request only to the server address you type in its settings, apart from loading its own files and updates from its host. In a room it also connects straight to the other person's browser, after you press Join, so each browser learns the other's network address. It uses a STUN or TURN server to help only when your own server names one. Your server names none unless whoever runs it sets them. Linking Spotify opens Spotify's own page in a new tab when you press the button for it. The Studio takes no address but Spotify's sign-in page for that. It is built to send nothing to any other address and nothing at all until you link a server.",
     checks: [
       t("studio/tests/e2e/app-network.e2e.ts", "the Studio requests nothing but the saved server address"),
-      // every file and every way of making a request. the two files that may send are the only ones that do
-      { under: "studio/src", pattern: REQUEST, only: ["studio/src/app/server.ts", "studio/src/app/api-source.ts"], },
+      t("studio/tests/e2e/app-room.e2e.ts", "two people in a room: one presses a key and it lights on the other's rail, with the round trip shown"),
+      // every file and every way of making a request. the files that may send are the only ones that do: the two that
+      // call the saved server, the room that opens the peer connection and the Spotify link. that last file names fetch
+      // only to hand it on to the saved server's call
+      { under: "studio/src", pattern: REQUEST, only: ["studio/src/app/server.ts", "studio/src/app/api-source.ts", "studio/src/app/spotify.ts", "studio/src/rooms.ts"], },
+      { file: "studio/src/app/spotify.ts", absent: "fetch\\(|fetchImpl\\(" },
+      { file: "studio/src/app/spotify.ts", contains: 'url.protocol !== "https:" || url.host !== "accounts.spotify.com"' },
+      // the room's socket address is made from the checked saved address and the peer connection has only the helper
+      // servers the saved server hands out, read in one place
+      { file: "studio/src/room-protocol.ts", contains: "export const socketPathFor = (room: string): string => `${ROOMS_PATH}/${room}/ws`;" },
+      { file: "studio/src/app/server.ts", contains: "new URL(socketPathFor(room), checked.base)" },
+      { file: "studio/src/rooms.ts", contains: "new RTCPeerConnection({ iceServers })" },
+      { file: "studio/src/app/server.ts", contains: 'iceServers: readIceServers(v["ice_servers"])' },
+      { under: "studio/src", pattern: "stun:|turns?:", only: ["studio/src/room-protocol.ts"] },
       { file: "studio/public/manifest.webmanifest", absent: "https?://" },
       { file: "studio/index.html", absent: "src=[\"']https?:" },
       { file: "studio/index.html", absent: "<link.*https?://" },
@@ -181,10 +194,48 @@ export const STUDIO_CLAIMS: StudioClaim[] = [
     ],
   },
   {
+    id: "hub-profiles",
+    title: "Profiles and guide notes for a hub",
+    kind: "built",
+    text: "With a hub plugged in by USB, Devices lists the instrument profiles stored on it, makes one active, adds one from a file and removes one. A profile file is checked in the browser by a copy of the hub's own reader and is not sent when the hub would refuse it. While you practise, the next notes can also go to a MIDI output you choose, such as a hub paired over Bluetooth MIDI. Only note on and note off are sent. These have run only against a simulated hub in the Studio's tests and not with a real hub.",
+    checks: [
+      t("studio/src/hub-profiles.test.ts", "refuses every file of the invalid corpus in the hub's words"),
+      t("studio/src/hub-profiles.test.ts", "accepts every shipped profile"),
+      t("studio/tests/e2e/app-hub.e2e.ts", "profiles on a hub: list, refuse a bad file in the hub's words, add, switch and remove"),
+      t("studio/src/midi-connection.test.ts", "never sends system exclusive or any message other than note on, note off and all notes off"),
+      { file: "studio/src/hub-reader.ts", contains: "firmware/lib/jsonlite/jsonlite.cpp" },
+      { file: "studio/scripts/csp.ts", contains: "serial=(self)" },
+    ],
+  },
+  {
+    id: "rooms",
+    title: "Rooms by link",
+    kind: "built",
+    text: "A person signed in to your own server can ask it to make a room. Your server chooses the room's name, which is the link. Nobody can join without it. The other person opens the link with the same server address saved and needs no sign-in. After both press Join, the keys one presses light on the other's screen as they play and the round trip between the two browsers is measured and shown with its median and 95th percentile. The two browsers find each other through the room route of your own server and then connect directly. A STUN or TURN server helps them only when your own server names one. No other server is used.",
+    checks: [
+      t("studio/tests/e2e/app-room.e2e.ts", "two people in a room: one presses a key and it lights on the other's rail, with the round trip shown"),
+      t("studio/src/rooms.test.ts", "says hello first and joins the two with the teacher offering"),
+      t("studio/tests/e2e/app-room.e2e.ts", "making a room needs a sign-in and says so before anything is sent"),
+      { file: "studio/src/room-protocol.ts", contains: "export function readSignal" },
+      // the room is made by the saved server with the account's token, never named in the browser
+      { file: "studio/src/app/server.ts", contains: 'call<Record<string, unknown>>(link, "POST", ROOMS_PATH, {}, fetchImpl)' },
+      { file: "studio/src/room-protocol.ts", contains: 'export const ROOMS_PATH = "/api/v1/rooms";' },
+      { under: "studio/src", absent: "getRandomValues" },
+      { file: "studio/src/rooms.ts", contains: "new LatencyProbe(" },
+    ],
+  },
+  {
+    id: "rooms-unproven",
+    title: "A room across two networks",
+    kind: "unchecked",
+    text: "Rooms have run only between two browsers on one machine with a stand-in for the server's room route. A room between two networks, with two hubs or through a real server has not been tried and may not connect without a relay server, which the Studio does not use.",
+    checks: [{ file: "studio/README.md", contains: "A room between two networks, with two hubs or through a real server has not been tried" }],
+  },
+  {
     id: "hub-screens",
     title: "Screens for the hub",
     kind: "planned",
-    text: "Hub control, the fit wizard and the firmware installer are not built. The Studio has no screen for them.",
+    text: "The fit wizard, the firmware installer and hub control beyond instrument profiles are not built. The Studio has no screen for them.",
     checks: [
       {
         under: "studio/src/app/views",
@@ -194,21 +245,25 @@ export const STUDIO_CLAIMS: StudioClaim[] = [
           "studio/src/app/views/Bests.tsx",
           "studio/src/app/views/Devices.tsx",
           "studio/src/app/views/GameResult.tsx",
+          "studio/src/app/views/GuideOutput.tsx",
           "studio/src/app/views/Diagnostics.tsx",
           "studio/src/app/views/HandEditor.tsx",
+          "studio/src/app/views/HubProfiles.tsx",
           "studio/src/app/views/Import.tsx",
           "studio/src/app/views/Library.tsx",
           "studio/src/app/views/Piece.tsx",
           "studio/src/app/views/Practise.tsx",
           "studio/src/app/views/Progress.tsx",
+          "studio/src/app/views/Room.tsx",
           "studio/src/app/views/ServerPiece.tsx",
           "studio/src/app/views/Settings.tsx",
+          "studio/src/app/views/SpotifyPanel.tsx",
           "studio/src/app/views/Start.tsx",
           "studio/src/app/views/Summary.tsx",
           "studio/src/app/views/serverStore.ts",
         ],
       },
-      { file: "studio/README.md", contains: "Hub control, the fit wizard and the firmware installer" },
+      { file: "studio/README.md", contains: "Hub control beyond instrument profiles, the fit wizard and the firmware installer" },
     ],
   },
   {

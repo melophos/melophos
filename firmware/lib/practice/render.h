@@ -15,7 +15,8 @@ namespace melophos {
 //   role            colour        brightness  pattern                  ends
 //   guide, right    amber         100         steady                   when the note is played (the light goes out)
 //   guide, left     blue          70          steady                   when the note is played (the light goes out)
-//   played          amber         55          steady while held        at key release (free play and Listen)
+//   played          amber         55          steady while held        at key release (free play, Listen and the
+//                                                                      Rhythm count-in)
 //   upcoming        hand's hue    20 to 40    1 Hz pulse (steady 30    when it becomes the guide
 //                                             with reduced motion)
 //   wrong           rose-magenta  100         2 Hz blink, two flashes  by itself after 750 ms
@@ -23,7 +24,9 @@ namespace melophos {
 //                                             on the key that was pressed, never the guide key
 //
 // The moving approach dot (rhythm) is also position: it sits up to three
-// keys below the target and hops once every 500 ms.
+// LEDs below the target key (above it in LED order on a reversed bar), which is
+// three keys on a per-key bar. It hops once every 500 ms and never leaves the
+// bar: where it would, it shows on the target.
 // the third (aux) output on connector J14. Two named figures:
 //   kAuxLedsMax      the longest strip the hub supports there, a HARD maximum (a placeholder until the owner gives the
 //                    real one). A longer strip is not supported: the strip sends nothing back, so the firmware

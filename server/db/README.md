@@ -17,7 +17,8 @@ Postgres 17 with the TimescaleDB extension.
 | `ingest_state` | The newest message accepted from each hub, which is how replays are caught |
 | `webhook_endpoints`, `webhook_deliveries` | Where sessions are posted and the queue of what is left to send |
 | `recordings` | Performances saved as MIDI in object storage |
-| `integration_accounts` | Tokens for linked services such as Spotify |
+| `integration_accounts` | Tokens for linked services such as Spotify, sealed with the account bound in |
+| `integration_states` | Hashes of the single-use states that link a service, each live for 10 minutes |
 | `schema_migrations` | Which migrations have run, with a checksum of each |
 
 ## Migrations

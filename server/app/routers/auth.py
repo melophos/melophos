@@ -11,6 +11,7 @@ from ..accounts import AccountStore
 from ..auth import AccountDep, AccountsDep, LimiterDep, access, client_ip
 from ..broker import BrokerError
 from ..deps import PasswordsDep
+from ..schemas import name_text
 from ..security import (
     ACCOUNT_TOKEN_PREFIX,
     GROUP_FULL,
@@ -36,7 +37,7 @@ SIGNUP_IP_LIMIT = 10
 class SignUp(BaseModel):
     email: str = Field(max_length=254)
     password: str = Field(max_length=PASSWORD_MAX + 1)
-    display_name: str = Field(min_length=1, max_length=80)
+    display_name: name_text(80)  # type: ignore[valid-type]
 
 
 class SignIn(BaseModel):
@@ -112,7 +113,7 @@ def sign_up(
     if problem:
         raise HTTPException(status_code=422, detail=f"password: {problem}")
     # one argon2 hash and one INSERT whichever way it goes, so time does not tell the two cases apart either
-    created = accounts.create_user(email, body.display_name.strip(), passwords.hash(body.password))
+    created = accounts.create_user(email, body.display_name, passwords.hash(body.password))
     if not created:
         log.info("a sign-up used an address that already has an account")
     return SignUpAccepted()

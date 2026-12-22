@@ -1,0 +1,29 @@
+# the exact versions CI and the checks install: pip install -c constraints.txt -e ".[dev]"
+# pydantic matches server/requirements.lock, so the contract test reads the models as the server does.
+# regenerate after a change to pyproject.toml with:
+#   uv pip compile pyproject.toml --extra dev --universal --python-version 3.12 --no-header --no-annotate \
+#     -c <(grep -E "^pydantic(-core)?==" ../server/requirements.lock | cut -d" " -f1) -o constraints.txt
+annotated-types==0.8.0
+anyio==4.16.0
+ast-serialize==0.13.1
+certifi==2026.11.20
+colorama==0.4.6 ; sys_platform == 'win32'
+h11==0.16.0
+httpcore==1.0.9
+httpx==0.29.0
+idna==3.22
+iniconfig==2.3.1
+librt==0.17.0 ; platform_python_implementation != 'PyPy'
+mypy==2.5.0
+mypy-extensions==1.2.0
+packaging==26.4
+paho-mqtt==2.2.0
+pathspec==1.1.1
+pluggy==1.7.0
+pydantic==2.14.4
+pydantic-core==2.50.5
+pygments==2.21.0
+pytest==9.2.0
+ruff==0.17.8
+typing-extensions==4.16.0
+typing-inspection==0.4.5

@@ -8,7 +8,18 @@ import psycopg
 import pytest
 from prometheus_client import REGISTRY
 
-from app.ingest import RATE_MESSAGES, IngestHandler, Outcome
+from app import ingest as ingest_module
+from app.ingest import (
+    MAX_TRACKED_DEVICES,
+    MESSAGE_CREDIT,
+    MESSAGE_RATE,
+    REFUSAL_LOG_S,
+    SESSION_CREDIT,
+    SESSION_RATE,
+    IngestHandler,
+    Outcome,
+)
+from app.mqtt_runner import MqttIngest
 
 from .helpers import new_hub, pair, sign_up
 
@@ -100,6 +111,101 @@ def test_status_refreshes_last_seen_and_records_the_report(rig, database_url):
     assert db_value(database_url, "SELECT last_seen_at FROM devices WHERE id = %s", rig.hub.device_id) > first
 
 
+def test_the_device_routes_show_the_last_status_report(rig):
+    path = f"/api/v1/devices/{rig.hub.device_id}"
+
+    def shown():
+        one = rig.client.get(path, headers=rig.person.headers).json()
+        assert rig.client.get("/api/v1/devices", headers=rig.person.headers).json() == [one]
+        return one
+
+    def fields(device):
+        return device["profile_id"], device["active_inputs"], device["dropped_events"], device["firmware"]
+
+    before = shown()
+    assert (before["profile_id"], before["active_inputs"], before["dropped_events"], before["status_at"]) == (
+        None,
+        None,
+        0,
+        None,
+    )
+    # a notes message shows the hub is there but it is not a status report
+    assert rig.send("notes", notes(seq=1)) is Outcome.stored
+    after_notes = shown()
+    assert after_notes["last_seen_at"] is not None and after_notes["status_at"] is None
+    report = {"firmware": "0.4.2", "profile_id": "piano-61", "inputs": ["ble_midi", "midi_jack"]}
+    assert rig.send("status", message(seq=5, dropped_events=17, **report)) is Outcome.stored
+    first = shown()
+    assert fields(first) == ("piano-61", ["ble_midi", "midi_jack"], 17, "0.4.2")
+    assert datetime.fromisoformat(first["status_at"]) > datetime.now(UTC) - timedelta(minutes=1)
+    # a report that arrives late is dropped and changes nothing
+    late = {"firmware": "0.4.1", "profile_id": "guitar-6", "inputs": ["audio"], "dropped_events": 99}
+    assert rig.send("status", message(seq=4, **late)) is Outcome.replayed
+    assert shown() == first
+    # the next report replaces every field and the time it was stored
+    newer = {"firmware": "0.4.3", "profile_id": "piano-88", "inputs": ["usb_midi"], "dropped_events": 21}
+    assert rig.send("status", message(seq=6, **newer)) is Outcome.stored
+    last = shown()
+    assert fields(last) == ("piano-88", ["usb_midi"], 21, "0.4.3")
+    assert datetime.fromisoformat(last["status_at"]) > datetime.fromisoformat(first["status_at"])
+
+
+def test_an_input_reported_twice_is_shown_once_in_the_order_given(rig):
+    body = message(firmware="0.4.2", inputs=["midi_jack", "usb_midi", "midi_jack"] + ["usb_midi"] * 5)
+    assert rig.send("status", body) is Outcome.stored
+    device = rig.client.get(f"/api/v1/devices/{rig.hub.device_id}", headers=rig.person.headers).json()
+    assert device["active_inputs"] == ["midi_jack", "usb_midi"]
+
+
+# docs/protocol.md: numbers are whole numbers and a wrong type skips the whole message. Each value here was once
+# converted and stored: a number written as text, true and a whole number written with a decimal point
+WRONG_TYPES = ["17", True, 17.0]
+
+
+@pytest.mark.parametrize("value", WRONG_TYPES)
+@pytest.mark.parametrize("field", ["boot", "seq", "dropped_events"])
+def test_a_status_number_of_the_wrong_type_skips_the_message(rig, field, value):
+    body = {**message(firmware="0.4.2", dropped_events=3), field: value}
+    assert rig.send("status", body) is Outcome.bad_payload
+    device = rig.client.get(f"/api/v1/devices/{rig.hub.device_id}", headers=rig.person.headers).json()
+    assert device["status_at"] is None
+
+
+@pytest.mark.parametrize("value", WRONG_TYPES)
+@pytest.mark.parametrize("field", ["t_ms", "note", "velocity", "channel"])
+def test_a_note_number_of_the_wrong_type_skips_the_message(rig, field, value):
+    events = [{"t_ms": 0, "note": 60, "velocity": 90, "channel": 0}]
+    events[0][field] = value
+    assert rig.send("notes", notes(events=events)) is Outcome.bad_payload
+    assert rig.client.get("/api/v1/sessions", headers=rig.person.headers).json()["items"] == []
+
+
+@pytest.mark.parametrize("value", [1767225600, True])
+def test_a_start_time_that_is_not_text_skips_the_message(rig, value):
+    body = {**notes(), "started_at": value}
+    assert rig.send("notes", body) is Outcome.bad_payload
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("profile_id", "Piano-88"),
+        ("profile_id", "piano_88"),
+        ("profile_id", "-piano"),
+        ("profile_id", "piano--88"),
+        ("profile_id", "p" * 33),
+        ("firmware", "0.4.2\u202e"),
+        ("firmware", "0.4\n2"),
+        ("firmware", "0.4.2\u00e9"),
+    ],
+)
+def test_a_profile_id_or_firmware_outside_the_hubs_own_rules_skips_the_status(rig, field, value):
+    body = {**message(firmware="0.4.2", profile_id="piano-88"), field: value}
+    assert rig.send("status", body) is Outcome.bad_payload
+    # the longest id a hub can hold and the firmware text a real hub sends are accepted
+    assert rig.send("status", message(seq=2, firmware="0.1.0", profile_id="p" * 32)) is Outcome.stored
+
+
 @pytest.mark.parametrize(
     ("kind", "payload"),
     [
@@ -159,6 +265,23 @@ def test_a_session_cannot_grow_past_the_event_limit(rig, monkeypatch):
     monkeypatch.setattr(ingest_module, "MAX_SESSION_EVENTS", 3)
     assert rig.send("notes", notes(seq=1)) is Outcome.stored
     assert rig.send("notes", notes(seq=2)) is Outcome.rejected
+
+
+@pytest.mark.parametrize("kind", ["notes", "session"])
+def test_the_account_cap_holds_for_notes_and_session_messages(rig, monkeypatch, kind):
+    import app.ingest as ingest
+
+    monkeypatch.setattr(ingest, "MAX_EVENTS_PER_ACCOUNT", 3)
+    four = [{"t_ms": i * 10, "note": 60, "velocity": 80} for i in range(4)]
+    body = notes(events=four) if kind == "notes" else finish(events=four)
+    assert rig.send(kind, body) is Outcome.rejected
+    me = rig.client.get("/api/v1/auth/me", headers=rig.person.headers).json()
+    assert me["events_used"] == 0
+    # inside the cap the same kind of message is stored
+    three = four[:3]
+    again = notes(seq=2, events=three) if kind == "notes" else finish(seq=2, events=three)
+    assert rig.send(kind, again) is Outcome.stored
+    assert rig.client.get("/api/v1/auth/me", headers=rig.person.headers).json()["events_used"] == 3
 
 
 def test_bad_topics_are_counted(rig):
@@ -236,7 +359,93 @@ def test_notes_for_a_finished_session_are_refused(rig):
 # rate
 
 
-def test_a_chatty_device_is_limited_and_others_are_not(client):
+def limiter():
+    """A handler with a clock the test moves, for the limiter alone: it never reaches the database."""
+    now = [0.0]
+    return IngestHandler(None, None, clock=lambda: now[0]), now  # type: ignore[arg-type]
+
+
+def passed(handler, count, device="hub-1", kind="notes"):
+    return sum(not handler._limited(device, kind) for _ in range(count))
+
+
+def refusal_lines(caplog):
+    return [r.getMessage() for r in caplog.records if r.getMessage().startswith("refused ")]
+
+
+@pytest.mark.no_clean
+def test_a_hub_that_saved_up_bursts_no_more_than_its_credit_then_only_the_average():
+    """Only the server's clock refills a bucket. The limiter sees nothing of a message but its hub and kind, so
+    nothing a hub writes in one buys more."""
+    handler, now = limiter()
+    assert passed(handler, 10_000) == MESSAGE_CREDIT  # the bucket starts full and nothing more passes at once
+    now[0] += 86_400  # a day of quiet refills it, never past the credit
+    assert passed(handler, 10_000) == MESSAGE_CREDIT
+    now[0] += 1
+    assert passed(handler, 100) == MESSAGE_RATE  # after that, the average rate and no more
+    assert passed(handler, 100) == 0
+
+
+@pytest.mark.no_clean
+def test_a_hub_sending_only_session_messages_is_held_to_its_own_allowance():
+    handler, now = limiter()
+    # the notes allowance is spent and the session messages still have all of theirs, which give the notes nothing
+    assert passed(handler, MESSAGE_CREDIT + 1) == MESSAGE_CREDIT
+    assert passed(handler, 500, kind="session") == SESSION_CREDIT
+    assert passed(handler, 1) == 0
+    now[0] += 1 / SESSION_RATE  # one session's share of the hour
+    assert passed(handler, 10, kind="session") == 1
+    now[0] += 7 * 86_400  # a week of quiet refills it, never past the allowance
+    assert passed(handler, 500, kind="session") == SESSION_CREDIT
+
+
+@pytest.mark.no_clean
+def test_the_session_message_allowance_is_the_hourly_allowance_for_new_sessions():
+    from app.routers.sessions import SESSIONS_PER_HOUR
+
+    assert SESSION_CREDIT == SESSIONS_PER_HOUR
+    assert SESSION_RATE * 3600 == SESSIONS_PER_HOUR
+
+
+@pytest.mark.no_clean
+def test_bucket_memory_stays_bounded_as_hub_ids_come_and_go():
+    handler, now = limiter()
+    for i in range(MAX_TRACKED_DEVICES):
+        handler._limited(f"hub-{i}")
+        handler._limited(f"hub-{i}", "session")
+        now[0] += 0.001
+    assert len(handler._recent) == MAX_TRACKED_DEVICES
+    # the most recently used are kept and the oldest forgotten. A forgotten hub starts with a full bucket again
+    assert f"hub-{MAX_TRACKED_DEVICES - 1}/session" in handler._recent
+    assert "hub-0" not in handler._recent
+
+
+@pytest.mark.parametrize("per_second", [500, 50, 10])
+def test_a_backlog_delivered_at_any_speed_is_stored_whole(client, per_second):
+    """300 notes messages and the session message, as the broker hands a hub's backlog over after an outage. The old
+    limit of 100 messages in any 10 seconds refused some of them at each of these speeds."""
+    person = sign_up(client)
+    hub = pair(client, person)
+    now = [0.0]
+    handler = IngestHandler(client.app.state.pool, client.app.state.store, clock=lambda: now[0])
+    results = []
+    for seq in range(1, 301):
+        pressed = [
+            {"t_ms": seq * 250, "note": 60, "velocity": 80},
+            {"t_ms": seq * 250 + 120, "note": 60, "velocity": 0},
+        ]
+        body = json.dumps(notes(seq=seq, events=pressed)).encode()
+        results.append(handler.handle(f"melophos/{hub.device_id}/notes", body))
+        now[0] += 1 / per_second
+    results.append(handler.handle(f"melophos/{hub.device_id}/session", json.dumps(finish()).encode()))
+    assert results == [Outcome.stored] * 301
+    listed = client.get("/api/v1/sessions", headers=person.headers).json()["items"]
+    assert [s["summary"]["notes_played"] for s in listed] == [300]
+
+
+def test_a_chatty_hub_is_limited_counted_and_logged_once_and_others_are_not(client, monkeypatch, caplog):
+    # the real rule with a credit that is quick to spend
+    monkeypatch.setattr(ingest_module, "MESSAGE_CREDIT", 20)
     person = sign_up(client)
     chatty, quiet = pair(client, person), pair(client, person)
     now = [0.0]
@@ -247,12 +456,93 @@ def test_a_chatty_device_is_limited_and_others_are_not(client):
             f"melophos/{hub.device_id}/status", json.dumps(message(seq=seq, firmware="1")).encode()
         )
 
-    results = [status(chatty, i + 1) for i in range(RATE_MESSAGES + 5)]
-    assert results[:RATE_MESSAGES].count(Outcome.stored) == RATE_MESSAGES
-    assert results[RATE_MESSAGES:] == [Outcome.rate_limited] * 5
-    assert status(quiet, 1) is Outcome.stored
-    now[0] += 11  # the window passes
-    assert status(chatty, RATE_MESSAGES + 6) is Outcome.stored
+    before = counter("rate_limited")
+    with caplog.at_level("WARNING", logger="melophos.ingest"):
+        assert [status(chatty, i) for i in range(1, 26)] == [Outcome.stored] * 20 + [Outcome.rate_limited] * 5
+        assert status(quiet, 1) is Outcome.stored  # another hub's bucket is its own
+        now[0] += 1  # a second refills 10
+        assert [status(chatty, i) for i in range(26, 37)] == [Outcome.stored] * 10 + [Outcome.rate_limited]
+        assert counter("rate_limited") == before + 6  # every refusal is counted
+        assert refusal_lines(caplog) == []  # and none is logged while the hub's window is open
+        now[0] += REFUSAL_LOG_S
+        assert status(quiet, 2) is Outcome.stored  # the next message from any hub reports a closed window
+    assert refusal_lines(caplog) == [
+        f"refused messages from hub {chatty.device_id} over its limit: 6 in the 10 s from the first"
+    ]
+    assert "skipped hub message" not in caplog.text
+
+
+def test_a_hub_over_its_message_limit_can_still_end_its_session(client, monkeypatch):
+    monkeypatch.setattr(ingest_module, "MESSAGE_CREDIT", 3)
+    monkeypatch.setattr(ingest_module, "SESSION_CREDIT", 2)
+    person = sign_up(client)
+    hub = pair(client, person)
+    handler = IngestHandler(client.app.state.pool, client.app.state.store, clock=lambda: 0.0)
+
+    def send(kind, body):
+        return handler.handle(f"melophos/{hub.device_id}/{kind}", json.dumps(body).encode())
+
+    sent = [send("notes", notes(seq=s)) for s in (1, 2, 3, 4)]
+    assert sent == [Outcome.stored] * 3 + [Outcome.rate_limited]
+    assert send("session", finish(seq=1)) is Outcome.stored
+    one = [{"t_ms": 0, "note": 60, "velocity": 80}]
+    assert send("session", finish(seq=2, ref="s2", events=one)) is Outcome.stored
+    assert send("session", finish(seq=3, ref="s3", events=one)) is Outcome.rate_limited
+    assert len(client.get("/api/v1/sessions", headers=person.headers).json()["items"]) == 2
+
+
+@pytest.mark.no_clean
+def test_every_open_window_of_refusals_is_logged_when_ingest_stops(caplog):
+    handler, now = limiter()
+    handler._refused("hub-1")
+    handler._refused("hub-1")
+    now[0] += 1
+    with caplog.at_level("WARNING", logger="melophos.ingest"):
+        handler.report_refusals()
+        assert refusal_lines(caplog) == []
+        MqttIngest("127.0.0.1", 1, "u", "p", handler=handler).stop()
+    line = "refused messages from hub hub-1 over its limit: 2 in the 10 s from the first"
+    assert refusal_lines(caplog) == [line]
+    assert handler._refusals == {}
+
+
+@pytest.mark.no_clean
+def test_a_refusal_after_its_hubs_window_has_closed_opens_the_next_window(caplog):
+    handler, now = limiter()
+    line = "refused messages from hub hub-1 over its limit: 1 in the 10 s from the first"
+    with caplog.at_level("WARNING", logger="melophos.ingest"):
+        handler._refused("hub-1")
+        now[0] += REFUSAL_LOG_S
+        # nothing has reported the first window yet, so this refusal does and opens the next
+        handler._refused("hub-1")
+        assert refusal_lines(caplog) == [line]
+        handler.report_refusals()
+        assert refusal_lines(caplog) == [line]
+        now[0] += REFUSAL_LOG_S
+        handler.report_refusals()
+    assert refusal_lines(caplog) == [line, line]
+
+
+@pytest.mark.no_clean
+def test_the_ingest_supervisor_reports_closed_windows_without_waiting_for_a_message(monkeypatch):
+    import app.mqtt_runner as runner
+
+    monkeypatch.setattr(runner, "CHECK_SECONDS", 0.01)
+    ticked = threading.Event()
+
+    class Handler:
+        def report_refusals(self, everything=False):
+            ticked.set()
+
+    ingest = MqttIngest("127.0.0.1", 1, "u", "p", handler=Handler())  # type: ignore[arg-type]
+    monkeypatch.setattr(ingest, "thread_alive", lambda: True)
+    watcher = threading.Thread(target=ingest._watch, daemon=True)
+    watcher.start()
+    try:
+        assert ticked.wait(5)
+    finally:
+        ingest._stop.set()
+        watcher.join(5)
 
 
 def test_the_log_never_contains_the_payload(rig, caplog):

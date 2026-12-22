@@ -6,7 +6,7 @@ name: melophos-server
 
 services:
   testdb:
-    image: timescale/timescaledb:2.32.1-pg17@sha256:2f5e6969faa5cd7f4b075d65f124e30dc50d456b7b807e5c1acd9d51ba7df51c
+    image: timescale/timescaledb:2.32.2-pg17@sha256:844aeb5302947ea03687b2d36e385632095b1aaf5c13ecea5380b25856ea33bc
     environment:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: test-only
@@ -15,9 +15,12 @@ services:
     tmpfs:
       - /var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      # over TCP: on a fresh start the image first runs a set-up server on its socket only, which is not ready yet.
+      # On a busy machine that takes more than a minute, so failed checks in its first 3 minutes do not count
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres"]
       interval: 2s
       retries: 30
+      start_period: 3m
 
   testbroker:
     build: ../../deploy/mosquitto

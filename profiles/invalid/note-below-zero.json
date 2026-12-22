@@ -1,0 +1,1 @@
+{ "id": "below-zero", "name": "Lowest note below 0", "type": "keyboard", "notes": { "lowest": -1, "highest": 108 }, "geometry": { "white_key_mm": 23.5 }, "leds": { "layout": "per-key" } }

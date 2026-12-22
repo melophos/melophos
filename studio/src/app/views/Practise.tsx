@@ -141,6 +141,12 @@ function PractiseRun({ song, query, trial, game }: { song: Song; query: URLSearc
       },
     });
     keyboardRef.current = keyboard;
+    // the next notes also go to the MIDI output chosen on Devices, such as a hub paired over Bluetooth MIDI
+    const paint = keyboard.setCues.bind(keyboard);
+    keyboard.setCues = (cues) => {
+      paint(cues);
+      midi.guide(cues.filter((c) => c.role === "next"));
+    };
     const useLane = view === "lane" || setup.mode !== "melody";
     const lane = useLane ? new Lane(keyboard.slot, { lowest: DEFAULT_PROFILE.lowest, highest: DEFAULT_PROFILE.highest }) : null;
     synth.setVolume(s.volume);
@@ -236,6 +242,7 @@ function PractiseRun({ song, query, trial, game }: { song: Song; query: URLSearc
       unwatch();
       midi.onNote = null;
       midi.onPedal = null;
+      midi.clearGuide();
       created.destroy();
       lane?.destroy();
       keyboard.destroy();

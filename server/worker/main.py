@@ -18,15 +18,29 @@ from app.accounts import AccountStore
 from app.broker import DynsecBroker, reconcile
 from app.config import check_secrets, get_settings
 from app.db import Pool, check_least_privilege, make_pool
+from app.objects import S3Config, S3Store, StorageError
 from app.scoring import ScoreRunner, choose_scorer
 from app.security import RateLimiter
+from app.store import finishing_store
 from app.webhooks import Dispatcher, SecretBox
 
-from .jobs import fail_stuck, process_next
+from .jobs import (
+    audio_healthy,
+    choose_transcriber,
+    fail_stuck,
+    fail_waiting_audio,
+    process_next,
+    process_next_audio,
+    purge_finished_audio,
+    purge_orphaned_audio,
+    sweep_temp_copies,
+)
 
 log = logging.getLogger("melophos.worker")
 
 HEARTBEAT_LOOPS = ("webhooks", "imports", "scoring")
+# loops that touch their own heartbeat from inside their work, because one round can take minutes
+SELF_BEATING = ("audio",)
 IDLE_SECONDS = 2.0
 TIDY_EVERY = 3600.0
 
@@ -38,12 +52,14 @@ def heartbeat(name: str, directory: Path | None = None) -> None:
         (base / f"melophos-worker-{name}").touch()
 
 
-def worker_is_alive(directory: Path | None = None, max_age: float = 60.0) -> bool:
-    """True when each of the three loops has gone round within `max_age` seconds. The tidy-up runs hourly and is
-    not part of this."""
+def worker_is_alive(directory: Path | None = None, max_age: float = 60.0, audio: bool | None = None) -> bool:
+    """True when each loop has gone round within `max_age` seconds: the three always there and the audio loop when
+    audio import is on. The tidy-up runs hourly and is not part of this."""
     base = directory or Path(os.getenv("WORKER_HEARTBEAT_DIR", "/tmp"))
+    if audio is None:
+        audio = get_settings().audio_enabled
     now = time.time()
-    for name in HEARTBEAT_LOOPS:
+    for name in HEARTBEAT_LOOPS + (SELF_BEATING if audio else ()):
         try:
             if now - (base / f"melophos-worker-{name}").stat().st_mtime > max_age:
                 return False
@@ -70,7 +86,9 @@ def loop(
             stop.wait(idle)
 
 
-def build_loops(pool: Pool, once: bool = False) -> list[tuple[str, Callable[[], bool], float]]:
+def build_loops(
+    pool: Pool, once: bool = False, stop: threading.Event | None = None
+) -> list[tuple[str, Callable[[], bool], float]]:
     settings = get_settings()
     dispatcher = Dispatcher(
         pool, SecretBox(settings.secret_key), allow_private=settings.webhook_allow_private
@@ -78,6 +96,7 @@ def build_loops(pool: Pool, once: bool = False) -> list[tuple[str, Callable[[], 
     scores = ScoreRunner(pool, choose_scorer(settings.allow_stand_in_scorer))
     accounts = AccountStore(pool, settings.secret_key)
     limiter = RateLimiter(pool)
+    sessions = finishing_store(pool)
     broker = (
         DynsecBroker(
             settings.mqtt_host, settings.mqtt_port, settings.mqtt_admin_username, settings.mqtt_admin_password
@@ -86,6 +105,21 @@ def build_loops(pool: Pool, once: bool = False) -> list[tuple[str, Callable[[], 
         else None
     )
 
+    objects = (
+        S3Store(
+            S3Config(
+                settings.s3_endpoint,
+                settings.s3_bucket,
+                settings.s3_access_key,
+                settings.s3_secret_key,
+                settings.s3_region,
+            )
+        )
+        if settings.s3_endpoint
+        else None
+    )
+    transcriber = choose_transcriber(settings.audio_transcriber) if settings.audio_enabled else None
+
     def webhooks() -> bool:
         report = dispatcher.run_once()
         return bool(report.delivered + report.retrying + report.failed)
@@ -93,25 +127,58 @@ def build_loops(pool: Pool, once: bool = False) -> list[tuple[str, Callable[[], 
     def imports() -> bool:
         return process_next(pool)
 
+    def audio() -> bool:
+        assert objects is not None and transcriber is not None
+        # a loop with too many transcriptions it could not stop goes quiet, so the health check restarts the worker
+        if not audio_healthy():
+            log.error("transcriptions that were given up on are still running, waiting for a restart")
+            return False
+        heartbeat("audio")
+        return process_next_audio(
+            pool,
+            objects,
+            transcriber,
+            settings.audio_max_bytes,
+            time_limit=settings.audio_stuck_minutes * 60,
+            stop=stop,
+            beat=lambda: heartbeat("audio"),
+        )
+
     def scoring() -> bool:
         report = scores.run_once()
         return bool(report.scored + report.retrying + report.failed)
 
     def tidy() -> bool:
         accounts.purge_unclaimed()
+        sessions.close_quiet()
         limiter.purge()
         accounts.purge_expired()
-        fail_stuck(pool)
+        fail_stuck(pool, settings.audio_stuck_minutes)
         if broker is not None:
             reconcile(broker, accounts.broker_logins_due())
+        if transcriber is None:
+            # no audio loop runs, so recordings still queued would wait for ever
+            fail_waiting_audio(pool)
+        if objects is not None:
+            # last and on its own, so a store that is down never holds up the rest of the tidy-up
+            try:
+                purge_finished_audio(pool, objects)
+                purge_orphaned_audio(pool, objects)
+            except StorageError as error:
+                log.warning("stored recordings not tidied this time: %s", error)
         return False
 
-    return [
+    loops = [
         ("webhooks", webhooks, IDLE_SECONDS),
         ("imports", imports, IDLE_SECONDS),
         ("scoring", scoring, IDLE_SECONDS),
         ("tidy", tidy, TIDY_EVERY),
     ]
+    if objects is not None and transcriber is not None:
+        # a loop of its own, so one transcription never holds MIDI imports up. It touches its heartbeat while the
+        # model runs. The model has AUDIO_STUCK_MINUTES at most
+        loops.append(("audio", audio, IDLE_SECONDS))
+    return loops
 
 
 def run(once: bool = False) -> None:
@@ -122,6 +189,9 @@ def run(once: bool = False) -> None:
     pool = make_pool(settings.database_url, max_size=8)
     pool.open(wait=True, timeout=10)
     stop = threading.Event()
+    # copies of recordings a killed worker left behind. Nothing of this worker is transcribing yet
+    if sweep_temp_copies():
+        log.info("removed copies of recordings left by a worker that stopped mid-transcription")
 
     def on_signal(_signum: int, _frame: FrameType | None) -> None:
         stop.set()
@@ -131,7 +201,7 @@ def run(once: bool = False) -> None:
         signal.signal(signal.SIGINT, on_signal)
     threads = [
         threading.Thread(target=loop, args=(name, work, stop, once, idle), name=f"worker-{name}")
-        for name, work, idle in build_loops(pool, once)
+        for name, work, idle in build_loops(pool, once, stop)
     ]
     try:
         for t in threads:

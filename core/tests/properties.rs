@@ -334,7 +334,9 @@ proptest! {
     fn a_stated_jump_in_a_batch_is_the_live_jump(e in steps(40), p in steps(80), at in 0usize..80, to in 0u32..20_000) {
         let expected = piece(&e);
         let played = messy(&expected, &p);
-        let at = at.min(played.len());
+        // a jump comes before a press, so one at the end names none and is refused
+        prop_assume!(!played.is_empty());
+        let at = at.min(played.len() - 1);
         let jumps = [(at as u32, to)];
         let batch = follow_session(&expected, &[], &played, Session::default(), &jumps, FollowConfig::default()).unwrap();
         let mut follower = Follower::new(&expected, FollowConfig::default()).unwrap();
@@ -399,9 +401,10 @@ fn tempo_follows_an_instant_change_within_three_intervals() {
 #[test]
 fn the_work_per_press_has_a_ceiling_that_does_not_grow_with_the_session() {
     // one press reads at most a few dozen notes in each of seven readings. a
-    // search looks at no more than 1 028 places, each against the last 8 presses
-    // and 16 notes a press and replays at most 8 of them over 8 presses
-    const CEILING: u64 = 1_028 * 8 * 16 + 20_000;
+    // search looks at no more than 1 024 places, each against the last 8 presses
+    // and 16 notes a press and replays at most 4 of them, from up to two presses
+    // each
+    const CEILING: u64 = 1_024 * 8 * 16 + 20_000;
     let mut rng = 0x2545_f491_4f6c_dd1du64;
     let mut next = move || {
         rng ^= rng << 13;

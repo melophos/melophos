@@ -2,7 +2,8 @@
 // (server/README.md and docs/protocol.md). the Studio works the same with no server at all: none of this runs unless the
 // player has put the server's address in Settings and every call is made only when a button is pressed.
 // every call has a time limit, every answer is checked and every failure is a sentence a person can act on.
-import { checkBase } from "./api-source";
+import { ROOMS_PATH, readIceServers, socketPathFor, validJoinToken, validRoomId, type IceServer } from "../room-protocol";
+import { NO_REDIRECT, checkBase } from "./api-source";
 import { TIMED_OUT, isTimeout, limits, readJson } from "./net";
 import type { Hand } from "../songs";
 
@@ -16,7 +17,22 @@ export interface Link {
   token: string | null;
 }
 
-export type Reply<T> = { ok: true; value: T } | { ok: false; reason: string; status: number | null };
+// a refusal on 429 or 503 carries how long the server asked the Studio to wait before asking again
+export type Reply<T> = { ok: true; value: T } | { ok: false; reason: string; status: number | null; retryAfterMs?: number };
+
+// the longest wait taken from a Retry-After header. a server asking for longer is asked again after this long
+export const MAX_RETRY_AFTER_MS = 5 * 60_000;
+
+// the one date shape HTTP sends (IMF-fixdate in RFC 9110), such as "Sun, 06 Nov 1994 08:49:37 GMT". the date is only
+// read once it has this shape: Date.parse alone takes "2099" or "garbage 2099" for a date years ahead
+const HTTP_DATE = /^(Mon|Tue|Wed|Thu|Fri|Sat|Sun), \d{2} (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \d{4} \d{2}:\d{2}:\d{2} GMT$/;
+
+// a Retry-After header in milliseconds: whole seconds or an HTTP date. any other value or a time already past means no wait
+export function retryAfterMs(value: string | null, now = Date.now()): number | null {
+  const v = value?.trim() ?? "";
+  const ms = /^\d+$/.test(v) ? Number(v) * 1000 : HTTP_DATE.test(v) ? Date.parse(v) - now : Number.NaN;
+  return ms > 0 ? Math.min(ms, MAX_RETRY_AFTER_MS) : null;
+}
 
 const REASON: Record<number, string> = {
   401: "The server wants you to sign in again.",
@@ -30,7 +46,8 @@ const REASON: Record<number, string> = {
   503: "The server is busy, try again in a moment.",
 };
 
-async function call<T>(link: Link, method: string, path: string, init: { body?: BodyInit; headers?: Record<string, string>; query?: Record<string, string> } = {}, fetchImpl: typeof fetch = fetch): Promise<Reply<T>> {
+// shared with the lazily loaded integrations, which make their calls the same way
+export async function call<T>(link: Link, method: string, path: string, init: { body?: BodyInit; headers?: Record<string, string>; query?: Record<string, string> } = {}, fetchImpl: typeof fetch = fetch): Promise<Reply<T>> {
   const checked = checkBase(link.base);
   if (!checked.ok) return { ok: false, reason: checked.reason, status: null };
   const url = new URL(path, checked.base);
@@ -39,18 +56,20 @@ async function call<T>(link: Link, method: string, path: string, init: { body?: 
   if (link.token) headers["Authorization"] = `Bearer ${link.token}`;
   let response: Response;
   try {
-    response = await fetchImpl(url, { method, headers, ...(init.body !== undefined ? { body: init.body } : {}), signal: AbortSignal.timeout(limits.timeoutMs), credentials: "omit" });
+    response = await fetchImpl(url, { method, headers, ...(init.body !== undefined ? { body: init.body } : {}), signal: AbortSignal.timeout(limits.timeoutMs), credentials: "omit", redirect: "error" });
   } catch (error) {
     if (isTimeout(error)) return { ok: false, reason: TIMED_OUT, status: null };
     const hint = method === "PUT" || method === "DELETE" ? `. A ${method} call needs the server's allowed methods to include it` : "";
-    return { ok: false, status: null, reason: `The server could not be reached. Check the address and that your server lets this page call it${hint}.` };
+    return { ok: false, status: null, reason: `The server could not be reached. Check the address and that your server lets this page call it${hint}. ${NO_REDIRECT}` };
   }
   if (!response.ok) {
     let detail = "";
     const body = await readJson<{ detail?: unknown }>(response);
     if (body.ok && typeof body.value.detail === "string") detail = body.value.detail.slice(0, 200);
     const base = REASON[response.status] ?? `The server answered with an error (${response.status}).`;
-    return { ok: false, status: response.status, reason: detail ? `${base} It said: ${detail}` : base };
+    // only these two answers mean "ask again later", so only they pass the wait on
+    const wait = response.status === 429 || response.status === 503 ? retryAfterMs(response.headers.get("retry-after")) : null;
+    return { ok: false, status: response.status, reason: detail ? `${base} It said: ${detail}` : base, ...(wait === null ? {} : { retryAfterMs: wait }) };
   }
   // a delete answers 204 with no body
   if (response.status === 204) return { ok: true, value: null as T };
@@ -89,6 +108,10 @@ export async function pairHub(link: Link, code: string, name: string | null, fet
     if (r.status === 404) return { ...r, reason: "That code is wrong or has expired. A code lasts 10 minutes. Check the hub and try again." };
     if (r.status === 409) return { ...r, reason: "Your account already has the most hubs the server allows. Remove one first." };
     if (r.status === 429) return { ...r, reason: "Too many codes are waiting from this network or too many wrong ones were typed. Wait about ten minutes for them to expire and try again." };
+    // the server refuses a name holding a tab or another control or invisible character with a 422 whose detail is a
+    // list, which comes back as the bare sentence for a 422. only a name that was sent can be the cause. the name is not
+    // repeated, since the character in it may not show. a 422 that explains itself keeps its own words
+    if (r.status === 422 && body.name !== undefined && r.reason === REASON[422]) return { ...r, reason: "The hub name holds a character the server does not accept, such as a tab or another invisible character. Type the name again." };
     return r;
   }
   return typeof r.value.id === "string" ? { ok: true, value: { id: r.value.id, name: typeof r.value.name === "string" ? r.value.name : "Hub" } } : { ok: false, status: 200, reason: "The server answered with no hub." };
@@ -102,6 +125,8 @@ export interface ServerSong {
   noteCount: number | null;
   handsMethod: string | null;
   handsEdited: boolean;
+  // how far the server has got reading the file, from 0 to 1. null when the server does not say
+  progress: number | null;
 }
 
 function parseSong(v: unknown): ServerSong | null {
@@ -117,11 +142,17 @@ function parseSong(v: unknown): ServerSong | null {
     noteCount: typeof r["note_count"] === "number" ? r["note_count"] : null,
     handsMethod: typeof r["hands_method"] === "string" ? r["hands_method"] : null,
     handsEdited: r["hands_edited"] === true,
+    progress: typeof r["progress"] === "number" && r["progress"] >= 0 && r["progress"] <= 1 ? r["progress"] : null,
   };
 }
 
-export async function uploadSong(link: Link, title: string, bytes: Uint8Array, fetchImpl?: typeof fetch): Promise<Reply<ServerSong>> {
-  const r = await call<unknown>(link, "POST", "/api/v1/songs", { query: { title: title.slice(0, 120) }, body: bytes as BodyInit, headers: { "Content-Type": "audio/midi" } }, fetchImpl);
+// the player has said they have the right to use the music. the upload is refused here without it and the server is told
+// so in the query, where a server that does not know the flag ignores it
+export const RIGHTS_FLAG = "rights_confirmed";
+
+export async function uploadSong(link: Link, title: string, bytes: Uint8Array, rights: { confirmed: boolean }, fetchImpl?: typeof fetch): Promise<Reply<ServerSong>> {
+  if (!rights.confirmed) return { ok: false, status: null, reason: "Confirm that you have the right to use this music before it is sent." };
+  const r = await call<unknown>(link, "POST", "/api/v1/songs", { query: { title: title.slice(0, 120), [RIGHTS_FLAG]: "true" }, body: bytes as BodyInit, headers: { "Content-Type": "audio/midi" } }, fetchImpl);
   if (!r.ok) return r;
   const song = parseSong(r.value);
   return song ? { ok: true, value: song } : { ok: false, status: 200, reason: "The server answered with something that is not a song." };
@@ -132,6 +163,62 @@ export async function getSong(link: Link, id: string, fetchImpl?: typeof fetch):
   if (!r.ok) return r;
   const song = parseSong(r.value);
   return song ? { ok: true, value: song } : { ok: false, status: 200, reason: "The server answered with something that is not a song." };
+}
+
+// what a new room comes with: its id, the join token the student's link carries, how long the server keeps it and the STUN
+// and TURN servers it hands out
+export interface MadeRoom {
+  room: string;
+  joinToken: string;
+  socketPath: string;
+  joinExpiresIn: number | null;
+  idleExpiresIn: number | null;
+  iceServers: IceServer[];
+}
+
+// makes a room on the player's own server for the signed-in account, who is the room's teacher. the server chooses the id
+// and the join token, so the link is built from its answer and the browser never invents either
+export async function createRoom(link: Link, fetchImpl?: typeof fetch): Promise<Reply<MadeRoom>> {
+  if (!link.token) return { ok: false, status: null, reason: "Sign in to your server to make a room. Joining a room by its link needs no sign-in." };
+  const r = await call<Record<string, unknown>>(link, "POST", ROOMS_PATH, {}, fetchImpl);
+  if (!r.ok) {
+    if (r.status === 401) return { ...r, reason: "Your server wants you to sign in again before it makes a room." };
+    if (r.status === 409) return { ...r, reason: "Your account already has as many rooms open as your server allows. Leave one and try again." };
+    if (r.status === 429) return { ...r, reason: "Your server says too many rooms have been made this hour. Try again later." };
+    if (r.status === 503) return { ...r, reason: "Your server has as many rooms open as it allows. Try again later." };
+    if (r.status === 404 || r.status === 405) return { ...r, reason: "Your server does not have rooms yet. It needs a newer version of the MELOPHOS server." };
+    return r;
+  }
+  const v = r.value;
+  const room = v["room_id"];
+  const joinToken = v["join_token"];
+  if (typeof room !== "string" || !validRoomId(room) || typeof joinToken !== "string" || !validJoinToken(joinToken)) return { ok: false, status: 200, reason: "Your server answered with something that is not a room." };
+  // the socket is only ever on the saved server and only ever the room route for this room
+  if (v["socket_path"] !== socketPathFor(room)) return { ok: false, status: 200, reason: "Your server gave a room socket the Studio does not know." };
+  const seconds = (x: unknown): number | null => (typeof x === "number" && Number.isInteger(x) && x > 0 ? x : null);
+  return { ok: true, value: { room, joinToken, socketPath: socketPathFor(room), joinExpiresIn: seconds(v["join_expires_in"]), idleExpiresIn: seconds(v["idle_expires_in"]), iceServers: readIceServers(v["ice_servers"]) } };
+}
+
+// a room's signalling socket on the player's own server: the saved address with wss in place of https (ws on this machine)
+// and the room route. it is only ever this address, so a room link can never make the Studio call anyone else. no token
+// goes in it: the first message on the socket carries that
+export function roomSocketUrl(link: Link, room: string): Reply<string> {
+  const checked = checkBase(link.base);
+  if (!checked.ok) return { ok: false, reason: checked.reason, status: null };
+  if (!validRoomId(room)) return { ok: false, reason: "That room link is not complete. Ask for the link again.", status: null };
+  const url = new URL(socketPathFor(room), checked.base);
+  url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+  return { ok: true, value: url.href };
+}
+
+export function openRoomSocket(link: Link, room: string, make: (url: string) => WebSocket = (url) => new WebSocket(url)): Reply<WebSocket> {
+  const url = roomSocketUrl(link, room);
+  if (!url.ok) return url;
+  try {
+    return { ok: true, value: make(url.value) };
+  } catch {
+    return { ok: false, reason: "The browser would not open a connection to your server.", status: null };
+  }
 }
 
 export interface ServerNote {

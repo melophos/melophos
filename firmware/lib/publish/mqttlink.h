@@ -45,8 +45,14 @@ class BootCommit {
 //                   repeat and nothing is ever sent twice under a different seq
 //   queue           a message leaves the queue only on its PUBACK
 //   status          QoS 0: a lost status is replaced by the next one
+//   pace            at most one publish of any kind every kSendEveryMs, backlog and live alike
 class MqttLink {
    public:
+    // the server keeps at most 100 messages from one hub in any 10 s and skips the rest without a word
+    // (RATE_MESSAGES and RATE_WINDOW_S in server/app/ingest.py). One publish of any kind (queued messages, resends
+    // and status alike) every 110 ms is at most 10 000 / 110 + 1 = 91 in any 10 s window, under the 100 with room
+    // for timing jitter on the way. A full backlog of 160 messages then takes about 160 x 110 ms = 17.6 s
+    static const uint32_t kSendEveryMs = 110;
     static const uint32_t kBackoffStartMs = 1000;
     static const uint32_t kBackoffMaxMs = 60000;
     static const uint32_t kAckTimeoutMs = 10000;
@@ -60,6 +66,10 @@ class MqttLink {
         strncpy(deviceId_, deviceId, sizeof deviceId_ - 1);
         deviceId_[sizeof deviceId_ - 1] = '\0';
     }
+    // a message still waiting on its PUBACK goes back to the queue's care: a drop of it meanwhile counts as lost
+    ~MqttLink() { dropInFlight(); }
+    MqttLink(const MqttLink &) = delete;
+    MqttLink &operator=(const MqttLink &) = delete;
     void setStatus(const StatusInfo &info) {
         LockGuard g(*statusLock_);
         status_ = info;
@@ -95,6 +105,9 @@ class MqttLink {
     Lock *statusLock_ = &nullLock_;
     uint32_t seq_[3] = {0, 0, 0};
     uint32_t nextAttemptMs_ = 0;
+    // nextAttemptMs_ only means something while backing off. A time kept from weeks ago would read as the future
+    // once the counter is 24.8 days past it. A link that had stayed up that long would not reconnect for weeks
+    bool backingOff_ = false;
     uint32_t backoffMs_ = kBackoffStartMs;
     uint32_t lastStatusMs_ = 0;
     bool statusDue_ = false;
@@ -111,11 +124,19 @@ class MqttLink {
     bool committed_ = false;
     uint32_t loginRefusals_ = 0;
     bool everConnected_ = false;
+    bool sentAny_ = false;
+    uint32_t lastSendMs_ = 0;  // when the last publish went out, for the pace. Kept across reconnects
     uint8_t payload_[kMaxPayload];
 
     bool sendStatus();
     bool sendFront();
     void failed();
+    void dropInFlight();
+    bool paceOpen(uint32_t now) const { return !sentAny_ || (uint32_t)(now - lastSendMs_) >= kSendEveryMs; }
+    void paced(uint32_t now) {
+        sentAny_ = true;
+        lastSendMs_ = now;
+    }
 };
 
 }  // namespace melophos

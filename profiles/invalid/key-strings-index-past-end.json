@@ -1,0 +1,1 @@
+{ "id": "index-past", "name": "strings[5] past the end of the list", "type": "fretboard", "strings": [40, 45], "strings[5]": 50, "frets": 12, "leds": { "layout": "grid" } }

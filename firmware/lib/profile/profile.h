@@ -3,6 +3,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "fretmap.h"
 #include "keymap.h"
 
 namespace melophos {
@@ -12,7 +13,7 @@ namespace melophos {
 namespace limits {
 const size_t kProfileJsonBytes = 1024;
 const size_t kIdMax = 32;
-const size_t kNameMax = 64;
+const size_t kNameMax = 64;  // bytes and so characters: a name is printable ASCII without a double quote or a backslash
 const int kMaxStrings = 8;
 const int kMaxFrets = 36;
 const float kWhiteKeyMmMin = 5.0f;
@@ -64,6 +65,11 @@ size_t encodeProfile(const Profile &p, uint8_t *out, size_t cap);
 bool decodeProfile(const uint8_t *in, size_t length, Profile &out);
 
 KeyboardProfile toKeyboardProfile(const Profile &p);
+FretProfile toFretProfile(const Profile &p);
+// LEDs the profile needs, offset included
 int profileLedCount(const Profile &p);
+
+// why a fretboard profile cannot be the active one: no fret renderer exists yet, so its lights would stay dark
+extern const char *const kFretboardNotLit;
 
 }  // namespace melophos

@@ -6,13 +6,80 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ## [Unreleased]
 
+Everything here is checked by host tests, a test database and broker, fakes and browser tests. Nothing in it has run on a real hub, light bar, keyboard or third-party service yet.
+
+### Added
+
+- Remote lesson rooms (issue 29): a signed-in WebSocket room on the player's own server that passes call offers and answers between two Studios, with lights on the on-screen rail and the measured delay shown. Tried on one machine only.
+- Audio import (issue 30): recordings go to the stack's object storage, a worker job takes them through a transcriber interface with progress shown in the Studio and an upload needs the uploader to confirm their right to the recording. No transcription model is installed yet.
+- A video import prototype (issue 31) behind the optional `video` extra, with an accuracy harness run on synthetic videos made from known MIDI.
+- Spotify linking on the player's own server (issue 32), finished in the Studio with the account's own sign-in, with tokens sealed at rest and the top and recent tracks matched to the library. Tested against a fake Spotify server only.
+- WLED room lights over JSON and DDP and session start and end events for Home Assistant over the broker (issue 33), plus a DDP sender in the hub firmware that is off by default.
+- A single-note pitch detector for the guitar range in the hub firmware (issue 37), tested on synthetic samples.
+- Finger-to-key calibration in the Studio (issue 38) with feedback in words, numbers and shape. It adds no hand-tracking model and the camera stays off.
+- A profile panel on the Studio's Devices page that reads and sets the hub's profiles over Web Serial (issue 15). It checks each file with a copy of the hub's own reader first.
+- Guide notes sent from the Studio to a chosen MIDI output (issue 14).
+- Serial commands on the hub for tempo, timing window and count-in, a lesson loader and a score at the end of a lesson (issue 16).
+- Every string and fret position for a note on a fretboard profile (issue 36). A fretboard profile the hub cannot show is refused with a message.
+- The device routes show each hub's last status report: firmware, profile, active inputs (now including Bluetooth MIDI) and dropped events.
+- Sessions whose end message never arrives close after 6 quiet hours. Late messages are still taken and `end_reason` (`message` or `quiet`) appears in the API and in webhooks.
+- The worker's hourly tidy-up removes stored recordings that no song points at. Recordings younger than an hour are left alone, so an upload in progress is never touched.
+- An `API_DOCS` switch for the interactive API pages, off by default in the compose stack.
+- A dependency audit job for cargo, npm and pip on pull requests and on a schedule, with Dependabot covering the WebAssembly package, the test compose file, the Discord worker and the installer page test.
+- The Studio's Lighthouse runs now include the app pages in CI.
+- Direct tests for the hub's JSON reader and text writer, the key map on 61, 76 and 88 key boards and a check that the server's pairing and device replies fit the hub's limits.
+
 ### Changed
 
 - The pictures of the hub and the five light bars in `hardware/images/` show every part, with the makers' own shapes for the jack, the encoder, the feed headers and the LEDs. The hub and octave bar pages gain three more views: from the other side, from the front edge and the underside at an angle.
+- The hub keeps a whole offline session of up to 4096 note events (batches are joined and the queue holds 160 messages). The saved last session keeps the newest 1000 note events and counts the older ones.
+- The hub saves profiles in a burst of 8 and then one a minute. Refusals name the limit and the wait.
+- Each hub may send 10 messages a second with 2,400 in hand, so a backlog after an outage fits. Session messages have their own allowance of 120 an hour and refusals are logged once per hub every 10 seconds.
+- The broker carries session bodies up to 132 KiB and the server holds MQTT sessions to the per-account cap.
+- `profile_id` follows the hub's own rule: 1 to 32 lower case letters and digits joined by single dashes. Firmware versions must be printable ASCII.
+- The profile schema and the hub refuse the same files apart from the gaps listed in `profiles/README.md`. The invalid corpus has a file for every schema rule.
+- Home Assistant reads session events from the broker. `HOME_ASSISTANT_URL` and `HOME_ASSISTANT_TOKEN` are replaced by `HOME_ASSISTANT_MQTT_USERNAME` and `HOME_ASSISTANT_MQTT_PASSWORD`. See [docs/integrations.md](docs/integrations.md).
+- Set `SPOTIFY_REDIRECT_URI` to the Studio page address. The old callback address no longer links anything.
+- Every lesson room ends 4 hours after it was made and a full room no longer ends after 10 quiet minutes. Refused room sign-ins are counted for each room.
+- Room WebSocket frames are capped at 32 KiB with compression off.
+- Webhooks try each checked address in turn, IPv4 first, so a host with no IPv6 route still gets its deliveries.
+- `httpx` is a runtime dependency again, for the object storage client. The dev tools are locked with hashes and held to the runtime lock.
+- Every compose service drops privileges and capabilities with a read-only root, the database has a real health check and the test database image is pinned.
+- The stand-in scorer agrees with the engine's plain scorer on empty pieces and wrong presses.
+- The engine caps `pause_ms` between 500 and 60,000 and refuses a jump with nothing played or past the end of a batch.
+- One console line for each USB state change on the hub.
+- The hub and the host build the LED count with the same floating point rounding. CI checks the hub build for fused multiply-add in that code.
+- The firmware docs list all nine build environments, the status LED's real use and one version scheme.
+
+### Fixed
+
+- A session saved and delivered in the same run is not sent again after a restart.
+- The hub's wall clock no longer steps back at the 49.7 day wrap.
+- A damaged boot counter is recovered by a factory reset and a new pairing.
+- Bluetooth MIDI follows the BLE-MIDI 1.0 running status rules and a sysex ends at its end byte. The bad packet count counts each broken packet once and a returning device keeps its bond.
+- One USB overcurrent is counted once and a failed enumeration takes the retry path.
+- The profile store is reloaded after a factory reset and a stale active profile is cleared at start-up.
+- Rhythm count-in notes are not scored wrong and the approach dot is mirrored on a reversed bar.
+- The installer packs the release builds and the signing tool refuses a version the image does not carry.
+- A display name with a lone surrogate gets a 422 instead of a 500.
+- A song failed by the stuck-job rule stops its transcription.
+- An import keeps the better of two bests with the same id and a keyboard plugged back in shows no old key.
+- A hand correction made while a piece is being sent no longer loses the server's copy and a piece stays tied to its own server.
+- The Studio stops checking a sent piece on leave, sign-out, a server change or a refused request and honours `Retry-After`.
+- The simulator honours `--server`, warns before it overwrites a pairing, saves its credentials owner-only and tells a closed broker from a refused login.
+- The Python module and the WebAssembly wrapper refuse malformed hands and jumps before they allocate.
+- The site's cache rule matches the built path.
 
 ### Security
 
 - The Lighthouse tooling in `site` and `studio` uses `chrome-launcher` 1.x, which drops an old `glob` with a published advisory. Nothing a user installs changes.
+- Hardening across the hub, the server, the Studio and CI from an internal review. It covers address and name checks, the TLS date check, the profile reader, the installer page, the update address and the Studio's headers. The release gate and the secret scan are tighter and CI tools are pinned.
+- The vendored Monocypher moves to 4.0.3.
+- The installer serves its own pinned copy of ESP Web Tools 10.5.2 under a strict content security policy and publishes the SHA-256 of every image beside the manifest.
+
+### Removed
+
+- The unused `UPDATE_CA_CERT` setting.
 
 ## [0.1.0] - 2026-11-27
 

@@ -31,7 +31,7 @@ The Studio ships React and React DOM (MIT), React Aria Components with its React
 
 ## Vendored code
 
-`firmware/lib/monocypher/` holds Monocypher 4.0.2 by Loup Vaillant and contributors, unchanged, for the firmware's update signature check. It is dual licensed under the 2-clause BSD licence or CC0, see `firmware/lib/monocypher/LICENCE.md`.
+`firmware/lib/monocypher/` holds Monocypher 4.0.3 by Loup Vaillant and contributors, unchanged from the upstream tag 4.0.3 (commit `ab2b16dd619ad5f6979a4fbe69cfa324a6fcc35f`), for the firmware's update signature check. It is dual licensed under the 2-clause BSD licence or CC0, see `firmware/lib/monocypher/LICENCE.md`.
 
 ## Bundled fonts
 

@@ -31,6 +31,7 @@ class MigrationError(RuntimeError):
 
 
 def make_pool(url: str, max_size: int = 10) -> Pool:
+    # a Spotify token refresh holds one connection for up to 15 s, see SpotifyStore.renew
     # the pool is opened by the app lifespan, a wait of 5 s stops a stuck database hanging every request
     return ConnectionPool(
         url,

@@ -8,6 +8,8 @@ from typing import Any
 from fastapi.testclient import TestClient
 
 PASSWORD = "correct horse battery"
+# a test client's own peer name is not an address, so a proxied client connects from inside the trusted network
+PROXY_PEER = ("10.0.0.2", 50000)
 _emails = count(1)
 
 

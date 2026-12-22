@@ -4,11 +4,12 @@ MELOPHOS started from a practical problem: with monocular vision, depth cues are
 
 ## In short
 
-- Guidance lights sit on one flat line just behind the keys, so finding a note never depends on judging depth.
-- Colour is never the only signal: every state also differs in brightness, timing or position, with alternative palettes for colour blindness and a low-brightness mode for light sensitivity.
-- A visual metronome and on-screen timing feedback mean nothing depends on hearing the instrument.
+- Guidance lights sit on one flat line just above the keys, so finding a note never depends on judging depth.
+- Colour is never the only signal. In the Studio every light also has a shape and a word and the colours are checked under simulated protanopia, deuteranopia and tritanopia. The hub gives every meaning a second signal in brightness or pattern. Alternative palettes and a low-brightness mode for the hub are planned, not built.
+- A light sensitivity setting in the Studio keeps every light steady. Nothing flashes more than three times a second: the hub's output guard allows each light at most 3 large rises a second and a browser test checks the Studio at its fastest speed.
+- The Studio shows timing feedback as text and has a beat indicator that is the visual twin of the metronome click, so nothing in it depends on hearing the instrument. A visual metronome on the hub's light bar is planned.
 - Melody mode waits indefinitely and playback slows down without changing pitch, so there is no time pressure while learning.
-- Every Studio control is reachable by keyboard and labelled for screen readers, live regions announce the connection and the last note and motion respects `prefers-reduced-motion`.
+- Every Studio control is reachable by keyboard and labelled for screen readers. Live regions announce the MIDI connection and the calibration result. On Devices the last key played is shown at once and read out only once the playing has paused for half a second, not while the keys follow each other faster than that. After each new pause it is read out again, even when it is the same key. A chord held down is named by its last key only. Motion respects `prefers-reduced-motion`.
 
 ## Documentation
 

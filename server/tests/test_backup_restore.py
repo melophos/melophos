@@ -1,4 +1,7 @@
-"""Backup and restore against a real TimescaleDB, in an install folder of their own under a project name of their own.
+"""Backup and restore against a real TimescaleDB, in an install folder of their own under project names of their own.
+
+The names carry this run's process id (`melophos-rtest-<pid>` and `melophos-rfull-<pid>`), so two runs on one machine
+never share a stack and a leftover is easy to find by its `melophos-r` start.
 
 The restore is attacked at every step. After each failure the running database must hold exactly what it held before
 and no half-restored database may be left behind. A stand-in `docker` in front of the real one makes a chosen command
@@ -15,7 +18,10 @@ import pytest
 
 SERVER = Path(__file__).resolve().parents[1]
 DEPLOY = SERVER / "deploy"
-PROJECT = "melophos-rtest"
+# made once for the whole run and passed to every compose call through COMPOSE_PROJECT_NAME
+RUN = str(os.getpid())
+PROJECT = f"melophos-rtest-{RUN}"
+FULL_PROJECT = f"melophos-rfull-{RUN}"
 # the first line of every file age writes, from the age v1 format specification
 AGE_HEADER = b"age-encryption.org/v1"
 REAL_DOCKER = shutil.which("docker")
@@ -162,59 +168,64 @@ def make_stack(tmp_path_factory, project, small_volume_mb=None):
     assert run("sh", str(folder / "generate-env.sh")).returncode == 0
     shims = base / "shims"
     shims.mkdir()
-    if small_volume_mb:
-        # a volume of a fixed small size, so that a restore can really run out of room
-        run("docker", "volume", "rm", "-f", f"{project}_db-data")
-        made = run(
-            "docker",
-            "volume",
-            "create",
-            "--driver",
-            "local",
-            "--opt",
-            "type=tmpfs",
-            "--opt",
-            "device=tmpfs",
-            "--opt",
-            f"o=size={small_volume_mb}m",
-            f"{project}_db-data",
-        )
-        assert made.returncode == 0, made.stderr
     s = Stack(folder, shims, project)
-    up = run(
-        "docker",
-        "compose",
-        "--env-file",
-        ".env",
-        "-f",
-        "docker-compose.yml",
-        "up",
-        "-d",
-        "--wait",
-        "db",
-        cwd=folder,
-        env={**os.environ, "COMPOSE_PROJECT_NAME": project},
-    )
-    assert up.returncode == 0, up.stderr
-    for _ in range(20):
-        try:
-            s.sql("SELECT 1")
-            break
-        except AssertionError:
-            time.sleep(1)
-    yield s
-    run(
-        "docker",
-        "compose",
-        "--env-file",
-        ".env",
-        "-f",
-        "docker-compose.yml",
-        "down",
-        "-v",
-        cwd=folder,
-        env={**os.environ, "COMPOSE_PROJECT_NAME": project},
-    )
+    # from the first docker command on, whatever fails, the stack and its volume are taken down again
+    try:
+        if small_volume_mb:
+            # a volume of a fixed small size, so that a restore can really run out of room
+            run("docker", "volume", "rm", "-f", f"{project}_db-data")
+            made = run(
+                "docker",
+                "volume",
+                "create",
+                "--driver",
+                "local",
+                "--opt",
+                "type=tmpfs",
+                "--opt",
+                "device=tmpfs",
+                "--opt",
+                f"o=size={small_volume_mb}m",
+                f"{project}_db-data",
+            )
+            assert made.returncode == 0, made.stderr
+        up = run(
+            "docker",
+            "compose",
+            "--env-file",
+            ".env",
+            "-f",
+            "docker-compose.yml",
+            "up",
+            "-d",
+            "--wait",
+            "db",
+            cwd=folder,
+            env={**os.environ, "COMPOSE_PROJECT_NAME": project},
+        )
+        assert up.returncode == 0, up.stderr
+        for _ in range(20):
+            try:
+                s.sql("SELECT 1")
+                break
+            except AssertionError:
+                time.sleep(1)
+        yield s
+    finally:
+        run(
+            "docker",
+            "compose",
+            "--env-file",
+            ".env",
+            "-f",
+            "docker-compose.yml",
+            "down",
+            "-v",
+            cwd=folder,
+            env={**os.environ, "COMPOSE_PROJECT_NAME": project},
+        )
+        # the small volume was made outside compose, so it is removed by name as well
+        run("docker", "volume", "rm", "-f", f"{project}_db-data")
 
 
 @pytest.fixture(scope="module")
@@ -224,7 +235,7 @@ def stack(tmp_path_factory):
 
 @pytest.fixture(scope="module")
 def small_stack(tmp_path_factory):
-    yield from make_stack(tmp_path_factory, "melophos-rfull", small_volume_mb=220)
+    yield from make_stack(tmp_path_factory, FULL_PROJECT, small_volume_mb=220)
 
 
 @pytest.fixture()
@@ -333,7 +344,8 @@ def test_a_file_that_is_not_a_dump_is_refused(fresh):
 @pytest.mark.parametrize(
     ("step", "fail_at", "nth"),
     [
-        ("copying the dump in", "cp ", 1),
+        ("copying the dump in", "cat > /tmp/restore.dump", 1),
+        ("copying the list in", "cat > /tmp/restore.list", 1),
         ("reading the dump", "pg_restore --list", 1),
         ("the safety backup", "pg_dump", 1),
         ("making the new database", "CREATE DATABASE", 1),
@@ -451,7 +463,7 @@ def test_a_dump_that_lists_fine_but_cannot_be_restored_leaves_everything_alone(f
     )
     bad = subprocess.run(
         ["docker", "compose", "--env-file", ".env", "-f", "docker-compose.yml", "exec", "-T", "db", "pg_dump", "-U", fresh.env_value("POSTGRES_USER"), "-Fc", "scratch_x"],
-        cwd=fresh.dir, env={**os.environ, "COMPOSE_PROJECT_NAME": PROJECT}, capture_output=True,
+        cwd=fresh.dir, env={**os.environ, "COMPOSE_PROJECT_NAME": fresh.project}, capture_output=True,
     )  # fmt: skip
     assert bad.returncode == 0
     base = backup(fresh)
@@ -713,7 +725,7 @@ def test_asking_for_encryption_without_age_installed_says_so_and_writes_nothing(
         "--encrypt",
         "age1xyz",
         cwd=fresh.dir,
-        env={"PATH": str(bare), "COMPOSE_PROJECT_NAME": PROJECT},
+        env={"PATH": str(bare), "COMPOSE_PROJECT_NAME": fresh.project},
     )
     assert done.returncode != 0 and "age is not installed" in done.stderr
     assert not list((fresh.dir / "backups").glob("melophos-*")) if (fresh.dir / "backups").exists() else True

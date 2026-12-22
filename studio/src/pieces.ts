@@ -21,15 +21,16 @@ export function setStoredPieces(list: StoredPiece[]): void {
   for (const l of listeners) l();
 }
 
+// a view is told each time the imported pieces change. the hook and the tests subscribe the same way
+export function subscribeLibrary(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+}
+
+export const getLibrary = (): Library => library;
+
 export function useLibrary(): Library {
-  return useSyncExternalStore(
-    (l) => {
-      listeners.add(l);
-      return () => listeners.delete(l);
-    },
-    () => library,
-    () => library,
-  );
+  return useSyncExternalStore(subscribeLibrary, getLibrary, getLibrary);
 }
 
 export const allSongs = (): Song[] => library.songs;

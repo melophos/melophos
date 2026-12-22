@@ -1,7 +1,9 @@
 // the token and the other server, a failed view, tabs and updates, the worker's
 // behaviour in a real browser, speech, spoken wrong notes and the size of the keys
 import { expect, test, type Page } from "@playwright/test";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
+import { createServer, type Server } from "node:http";
+import { extname, join } from "node:path";
 import { serveDist, serveOther } from "../lib/dist-server";
 
 async function open(page: Page, hash: string): Promise<void> {
@@ -268,4 +270,102 @@ test("a keyboard that drops out pauses the piece with the reason and a held peda
   await page.evaluate(() => (window as unknown as { __midi: { unplug: (n: string) => void } }).__midi.unplug("Keys"));
   await expect(page.getByTestId("state-word")).toHaveText("Paused");
   await expect(page.locator(".banner")).toContainText("The keyboard stopped responding, so the piece paused");
+});
+
+const listen = async (s: Server): Promise<string> => {
+  await new Promise<void>((r) => s.listen(0, "127.0.0.1", r));
+  return `http://127.0.0.1:${(s.address() as { port: number }).port}`;
+};
+const stop = (s: Server): Promise<void> => new Promise((r) => s.close(() => r()));
+
+test("a sign-in answered with a 307 is refused and the password never reaches the address it points to", async ({ page }) => {
+  const cors = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "authorization, content-type", "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE" };
+  const seen: string[] = [];
+  const target = createServer((req, res) => {
+    let body = "";
+    req.on("data", (c: Buffer) => (body += c.toString()));
+    req.on("end", () => {
+      for (const [k, v] of Object.entries(cors)) res.setHeader(k, v);
+      if (req.method === "OPTIONS") return void ((res.statusCode = 204), res.end());
+      seen.push(`${req.method} ${req.url} ${body}`);
+      res.setHeader("Content-Type", "application/json");
+      res.end(JSON.stringify({ token: "STOLEN" }));
+    });
+  });
+  const to = await listen(target);
+  const first = createServer((req, res) => {
+    req.resume();
+    for (const [k, v] of Object.entries(cors)) res.setHeader(k, v);
+    if (req.method === "OPTIONS") return void ((res.statusCode = 204), res.end());
+    res.statusCode = 307;
+    res.setHeader("Location", `${to}${req.url ?? "/"}`);
+    res.end();
+  });
+  const from = await listen(first);
+  try {
+    await open(page, "/settings/server");
+    await page.getByTestId("server-address").fill(from);
+    await page.getByTestId("server-save").click();
+    // a password manager may fill the sign-in: the fields carry the standard tokens and the token field does not
+    await expect(page.getByLabel("Email")).toHaveAttribute("autocomplete", "username");
+    await expect(page.getByLabel("Password")).toHaveAttribute("autocomplete", "current-password");
+    await expect(page.getByLabel("Or paste a token")).toHaveAttribute("autocomplete", "off");
+    await page.getByLabel("Email").fill("me@example.net");
+    await page.getByLabel("Password").fill("secret-password");
+    await page.getByRole("button", { name: "Sign in", exact: true }).click();
+    await expect(page.getByTestId("server-message")).toContainText("does not follow a redirect");
+    await page.waitForTimeout(300);
+    expect(seen).toEqual([]);
+  } finally {
+    await stop(first);
+    await stop(target);
+  }
+});
+
+// the built app served with the headers from dist/_headers, as Cloudflare Pages or Netlify would send them
+function headersFor(path: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  let applies = false;
+  for (const line of readFileSync("dist/_headers", "utf8").split("\n")) {
+    if (line.startsWith("#") || line.trim() === "") continue;
+    if (!line.startsWith(" ")) {
+      const rule = line.trim();
+      applies = rule === path || (rule.endsWith("/*") && path.startsWith(rule.slice(0, -1)));
+      continue;
+    }
+    if (!applies) continue;
+    const at = line.indexOf(":");
+    out[line.slice(0, at).trim()] = line.slice(at + 1).trim();
+  }
+  return out;
+}
+
+test("with the real headers the worker takes the whole app as its scope and the page has none of its policy broken", async ({ page }) => {
+  test.setTimeout(60_000);
+  const types: Record<string, string> = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".wasm": "application/wasm", ".woff2": "font/woff2", ".svg": "image/svg+xml", ".png": "image/png", ".webmanifest": "application/manifest+json" };
+  const sent: Record<string, Record<string, string>> = {};
+  const site = createServer((req, res) => {
+    const path = new URL(req.url ?? "/", "http://x").pathname;
+    const file = join("dist", path === "/" ? "index.html" : path);
+    if (!existsSync(file)) return void ((res.statusCode = 404), res.end());
+    const headers = headersFor(path);
+    sent[path] = headers;
+    for (const [k, v] of Object.entries(headers)) res.setHeader(k, v);
+    res.setHeader("Content-Type", types[extname(file)] ?? "application/octet-stream");
+    res.end(readFileSync(file));
+  });
+  const url = await listen(site);
+  try {
+    await page.addInitScript(() => document.addEventListener("securitypolicyviolation", (e) => ((window as unknown as { v: string[] }).v ??= []).push(e.violatedDirective)));
+    await page.goto(`${url}/`);
+    await expect(page.getByTestId("offline-ready")).toBeVisible({ timeout: 15_000 });
+    await page.reload();
+    await expect.poll(() => page.evaluate(() => navigator.serviceWorker.controller !== null)).toBe(true);
+    expect(await page.evaluate(() => navigator.serviceWorker.getRegistration().then((r) => r?.scope))).toBe(`${url}/`);
+    expect(sent["/"]?.["Cross-Origin-Opener-Policy"]).toBe("same-origin");
+    expect(sent["/sw.js"]).not.toHaveProperty("Service-Worker-Allowed");
+    expect((await page.evaluate(() => (window as unknown as { v?: string[] }).v)) ?? []).toEqual([]);
+  } finally {
+    await stop(site);
+  }
 });

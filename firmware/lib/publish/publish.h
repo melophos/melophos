@@ -77,15 +77,27 @@ struct QueueEntry {
 };
 
 // messages waiting for the broker, oldest first. The limits:
-//   16 messages and 4096 events (8 bytes each: 32 kB) at once
-//   anything older than 24 hours is dropped
-// When full the OLDEST message goes and every loss is counted so the status
-// message can report it. Held in RAM: a restart empties it (the issue does not
-// ask for more and flash wear from queueing every batch would be far worse).
+//   4096 events (8 bytes each: 32 kB) at once, enough for a whole offline session of that size
+//   160 messages: every one of those events in full 32 event messages (128) plus room for the
+//   session messages and part-filled batches of up to 16 sessions
+//   16 sessions with a message waiting
+//   anything older than 24 hours is dropped, counted from the newest batch a message holds
+// A batch is queued every 250 ms while notes are played, mostly with a handful of events. A batch that
+// follows an unsent batch of the same session is added to that message up to 32 events, so slow playing
+// does not use up the message table before the event pool. The oldest message is never merged into: the
+// network task may be sending it. A message's age is measured from its newest batch (rounded up to the
+// second), so an event is never dropped for age before it is 24 hours old.
+// When full the OLDEST message goes and every loss is counted so the status message can report it. For room in
+// the event pool the oldest message that HOLDS events goes: a session message in front of it holds none, so
+// dropping it would free nothing and the server would never close that session. A message the broker may already
+// have (handed over at least once, PUBACK not yet back) is never dropped for room: the next one goes instead, so
+// a loss counted is a loss. Only the 24 hour limit can drop it and then it counts as lost unless its PUBACK still
+// comes. Held in RAM: a restart empties it (the outbox keeps the last session in flash).
 class OfflineQueue {
    public:
-    static const size_t kMaxMessages = 16;
     static const size_t kMaxEvents = 4096;
+    static const size_t kMaxSessions = 16;
+    static const size_t kMaxMessages = kMaxEvents / kBatchMax + 2 * kMaxSessions;
     static const uint32_t kMaxAgeMs = 24u * 3600u * 1000u;
 
     // the main loop pushes and the network task pops: give both the same lock
@@ -94,7 +106,6 @@ class OfflineQueue {
     bool push(const QueueEntry &entry, const StoredEvent *events, size_t count, uint32_t nowMs);
     void expire(uint32_t nowMs);
     bool front(QueueEntry &out) const;
-    const StoredEvent &eventAt(const QueueEntry &entry, size_t i) const { return ring_[(entry.eventStart + i) % kMaxEvents]; }
     void popFront();
     // removes the oldest message only if it is still the one with this id. False if it was dropped or replaced meanwhile
     bool popFrontIf(uint32_t id);
@@ -107,25 +118,65 @@ class OfflineQueue {
     // gives every message that has no real start time one, worked out from how
     // long ago its session began. One call dates a whole session identically
     void resolveTimes(int64_t wallNow, uint32_t monoNow);
-    size_t size() const { return count_; }
-    size_t events() const { return used_; }
-    uint32_t droppedMessages() const { return droppedMessages_; }
-    uint32_t droppedEvents() const { return droppedEvents_; }
-    void addDroppedEvents(uint32_t n) { droppedEvents_ += n; }
+    // every counter is read under the lock: the other thread may be pushing or dropping
+    size_t size() const;
+    size_t events() const;
+    uint32_t droppedMessages() const;
+    uint32_t droppedEvents() const;
+    void addDroppedEvents(uint32_t n);
     // the oldest message and a copy of its events, taken under one lock so a push or a drop
     // on the other thread cannot overwrite them half way. false when the queue is empty
     bool frontWithEvents(QueueEntry &out, StoredEvent *events, size_t cap) const;
+    // the same for the network task about to publish the oldest message, only if it is still the one with this id.
+    // From here until settleInFlight() the message is in flight: if the queue drops it meanwhile the drop is not
+    // counted yet, because the broker may have it
+    bool frontForSend(uint32_t id, QueueEntry &out, StoredEvent *events, size_t cap);
+    // the fate of the message in flight: delivered when its PUBACK came, so a drop of it meanwhile was no loss.
+    // Otherwise (no PUBACK, the link failed or the send did not happen) a drop of it is counted now
+    void settleInFlight(bool delivered);
     // the events of an entry, copied under the lock (for tests and tools)
     size_t copyEvents(const QueueEntry &entry, StoredEvent *out, size_t cap) const;
-    // whether any message of this session is still waiting
     // moves the date of every message not yet sent that was queued at or after sinceMs (uptime) by delta seconds
     void redate(int64_t delta, uint32_t sinceMs);
+    // whether any message of this session is still waiting
     bool hasSession(const char *ref) const;
-    // copies the unsent events of a session, oldest first, into out. Returns how many
-    size_t collectSession(const char *ref, StoredEvent *out, size_t cap) const;
+    // copies the NEWEST unsent events of a session, oldest first, into out. Returns how many. total, when given,
+    // is set to how many the queue holds for the session, so total minus the return value were left out
+    size_t collectSession(const char *ref, StoredEvent *out, size_t cap, size_t *total = nullptr) const;
+    // the outbox's saved session. From this call on, a message of it that the queue drops unsent (the full or age
+    // rules) is noted. A message that leaves by its acknowledgement, a refusal or `queue clear-stale` is not a
+    // drop. Watching another session forgets the last one
+    void watch(const char *ref);
+    enum class Fate : uint8_t { Waiting, Delivered, Lost };
+    // what became of the watched session, read under one lock. Waiting while a message of it is still queued or
+    // one the queue dropped is still with the broker waiting on its PUBACK. Lost once a message of it was dropped
+    // unsent since watch(ref). Lost too when ref is not the session being watched: nothing is known of it, so it
+    // must not be taken as delivered. Delivered when no message of it is left and none was lost
+    Fate watchedFate(const char *ref) const;
 
    private:
-    QueueEntry entries_[kMaxMessages];
+    // what every message of a session shares, kept once
+    struct SessionInfo {
+        char ref[kRefMax + 1];
+        char profile[33];
+        char mode[8];
+        uint32_t startMono;
+        uint16_t users;  // messages that point here. 0 is a free slot
+    };
+    struct Slot {
+        uint32_t id;
+        uint32_t boot;
+        uint32_t seq;
+        uint32_t queuedMs;
+        int64_t startWall;
+        uint16_t eventStart;
+        uint16_t eventCount;
+        Kind kind;
+        uint8_t session;
+        uint16_t spanS;  // seconds from queuedMs to the newest batch merged in, rounded up (in the padding)
+    };
+    Slot slots_[kMaxMessages];
+    SessionInfo sessions_[kMaxSessions] = {};
     size_t head_ = 0;
     size_t count_ = 0;
     StoredEvent ring_[kMaxEvents];
@@ -134,10 +185,32 @@ class OfflineQueue {
     uint32_t nextId_ = 1;
     uint32_t droppedMessages_ = 0;
     uint32_t droppedEvents_ = 0;
+    char watched_[kRefMax + 1] = "";
+    bool watchedLost_ = false;
+    uint32_t inFlight_ = 0;  // the id of the message handed to the broker, 0 when none
+    bool inFlightDropped_ = false;
+    bool inFlightWatched_ = false;
+    uint16_t inFlightEvents_ = 0;
+    uint32_t latestMs_ = 0;  // the latest time push or expire was given (see steadyMs)
+    bool timeSeen_ = false;
     Lock *lock_ = &nullLock_;
     static Lock nullLock_;
+    static const uint32_t kBackStepMs = 60000;
+    uint32_t steadyMs(uint32_t nowMs);
+    bool tooOld(const Slot &slot, uint32_t nowMs) const;
+    void countDrop(const Slot &slot);
+    bool hasSessionLocked(const char *ref) const;
     void dropOldest();
+    void dropAt(size_t k);
+    size_t firstDroppable() const;
+    void dropForRoom();
+    void dropOldestWithEvents();
     void popFrontLocked();
+    QueueEntry view(const Slot &slot) const;
+    bool sameSession(const SessionInfo &s, const QueueEntry &e) const;
+    int findSession(const QueueEntry &e) const;
+    int freeSession() const;
+    void putEvents(const StoredEvent *events, size_t count);
 };
 
 // writes the JSON for one queued message into the sink. wallNow is the current
@@ -175,11 +248,14 @@ class SessionPublisher {
     class EndListener {
        public:
         virtual ~EndListener() {}
-        virtual void sessionEnded(const QueueEntry &session, const StoredEvent *unsent, size_t count) = 0;
+        // unsent holds the newest unsent events (at most 1000). lost is how many older unsent events did not fit
+        virtual void sessionEnded(const QueueEntry &session, const StoredEvent *unsent, size_t count, size_t lost) = 0;
     };
     void setEndListener(EndListener *l) { endListener_ = l; }
-    // an unsent session recovered after a power cut: queued again, dated by its saved start time
-    void restore(const char *ref, const char *profile, const char *mode, int64_t startWall, const StoredEvent *events, size_t count, uint32_t nowMs);
+    // an unsent session recovered after a power cut: queued again, dated by its saved start time. lost is how many of
+    // its events the saved record could not keep (over its 1000): they are added to the dropped count the status reports
+    void restore(const char *ref, const char *profile, const char *mode, int64_t startWall, const StoredEvent *events, size_t count, uint32_t nowMs,
+                 size_t lost = 0);
     void onNote(const NoteEvent &event);
     void tick(uint32_t nowMs);
     void setProfile(const char *id);

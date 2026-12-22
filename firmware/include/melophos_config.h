@@ -1,7 +1,9 @@
 #pragma once
 
 #define MELOPHOS_FIRMWARE_VERSION "0.1.0"
-// the integer the update check compares, raised with every release. 0.1.0 is 100
+// the integer the update check compares: major x 10000 + minor x 100 + patch of the version above, so 0.1.0 is
+// 100, 0.1.1 is 101 and 1.2.3 is 10203. A plain decimal literal, because the image carries it as text for the
+// signing tool (MELOPHOS_VERSION_MARKER in lib/ota/ota.h). test_ota checks the two lines agree
 #define MELOPHOS_VERSION_NUMBER 100
 
 // pins for the ESP32-S3-WROOM-1 on the hub board rev A. The source is the board's module pin table, kept with
@@ -181,13 +183,14 @@
 
 // Wi-Fi updates are OFF unless a build defines MELOPHOS_ENABLE_OTA. Turning them
 // on needs real values in secrets.h: the public half of the signing key as
-// UPDATE_PUBKEY_BYTES (32 comma separated bytes), UPDATE_MANIFEST_URL,
-// UPDATE_IMAGE_URL and the server's CA certificate as UPDATE_CA_CERT. A build
-// that enables updates with placeholders does not compile and neither does a release
-// build that enables them with placeholders.
+// UPDATE_PUBKEY_BYTES (32 comma separated bytes), UPDATE_MANIFEST_URL and
+// UPDATE_IMAGE_URL. The update server's certificate is checked against the
+// certificate authority provisioned into the hub, the same one as the broker's.
+// A build that enables updates with placeholders does not compile and neither
+// does a release build that enables them with placeholders.
 #if defined(MELOPHOS_ENABLE_OTA)
 #if defined(MELOPHOS_NO_SECRETS) || (MELOPHOS_SECRETS_ARE_PLACEHOLDER)
-#error "MELOPHOS_ENABLE_OTA needs real update settings in include/secrets.h (public key, URLs and CA certificate)"
+#error "MELOPHOS_ENABLE_OTA needs real update settings in include/secrets.h (public key and URLs)"
 #endif
 #ifndef UPDATE_PUBKEY_BYTES
 #error "secrets.h must define UPDATE_PUBKEY_BYTES"

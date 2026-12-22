@@ -10,4 +10,5 @@ Every route is labelled `public`, `device` or `account` with `**access("...")`. 
 | `sessions.py` | Storing, listing and reading sessions and their events |
 | `songs.py` | Uploading, listing and reading songs, their notes and their files |
 | `webhooks.py` | Webhook endpoints and their deliveries |
-| `integrations.py` | `GET /api/v1/integrations/spotify/authorise` |
+| `integrations.py` | Linking Spotify, its learn list and unlinking |
+| `rooms.py` | Remote lesson rooms and the WebSocket that relays WebRTC signalling |

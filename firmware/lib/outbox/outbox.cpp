@@ -91,7 +91,7 @@ void Outbox::scan() {
     seqKnown_ = true;
 }
 
-void Outbox::sessionEnded(const QueueEntry &session, const StoredEvent *unsent, size_t count) {
+void Outbox::sessionEnded(const QueueEntry &session, const StoredEvent *unsent, size_t count, size_t lost) {
     if (session.startWall == 0) {
         return;  // cannot be dated after a restart, so there is nothing worth keeping
     }
@@ -109,6 +109,10 @@ void Outbox::sessionEnded(const QueueEntry &session, const StoredEvent *unsent, 
     }
     size_t keep = count > kMaxEvents ? kMaxEvents : count;
     size_t skip = count - keep;  // the oldest go: the newest are the ones a learner just played
+    size_t lostAll = skip + lost;
+    if (lostAll > 0xFFFF) {
+        lostAll = 0xFFFF;
+    }
     uint8_t *record = new (std::nothrow) uint8_t[kHeader + kMaxEvents * 8];
     if (record == nullptr) {
         return;
@@ -119,8 +123,8 @@ void Outbox::sessionEnded(const QueueEntry &session, const StoredEvent *unsent, 
     put32(record + 4, seq);
     record[8] = (uint8_t)keep;
     record[9] = (uint8_t)(keep >> 8);
-    record[10] = (uint8_t)skip;
-    record[11] = (uint8_t)(skip >> 8);
+    record[10] = (uint8_t)lostAll;
+    record[11] = (uint8_t)(lostAll >> 8);
     for (int i = 0; i < 8; i++) {
         record[12 + i] = (uint8_t)((uint64_t)session.startWall >> (8 * i));
     }
@@ -152,10 +156,43 @@ void Outbox::sessionEnded(const QueueEntry &session, const StoredEvent *unsent, 
         newestSeq_ = seq;
         newestSlot_ = slot;
         writes_++;
+        watch(session.ref);
     } else {
+        // the magic is written last, so a cut leaves the record that was newest before as the newest and its watch
+        // stays. A flash that wrote the whole record and still reported a failure leaves the new record the newest:
+        // the watch moves to it, so its own delivery is what clears its flag
         scan();
+        if (newestHolds(session.ref)) {
+            watch(session.ref);
+        }
     }
     delete[] record;
+}
+
+void Outbox::watch(const char *ref) {
+    strncpy(watching_, ref, kRefMax);
+    watching_[kRefMax] = '\0';
+    if (queue_ != nullptr) {
+        queue_->watch(watching_);
+    }
+}
+
+bool Outbox::newestHolds(const char *ref) {
+    if (!seqKnown_) {
+        scan();
+    }
+    if (newestSlot_ < 0) {
+        return false;
+    }
+    uint8_t h[kHeader];
+    uint32_t base = (first_ + (uint32_t)newestSlot_ * 2) * flash_.sectorSize();
+    if (!flash_.read(base, h, kHeader) || get32(h) != kMagic) {
+        return false;
+    }
+    char saved[kRefMax + 1];
+    memcpy(saved, h + 20, kRefMax);
+    saved[kRefMax] = '\0';
+    return strncmp(saved, ref, sizeof saved) == 0;
 }
 
 bool Outbox::load(Saved &out) {
@@ -168,7 +205,23 @@ bool Outbox::load(Saved &out) {
     if (!readSlot(newestSlot_, &out, seq, delivered) || delivered) {
         return false;
     }
+    watch(out.ref);
     return true;
+}
+
+bool Outbox::settle(const OfflineQueue &queue) {
+    if (watching_[0] == '\0') {
+        return false;
+    }
+    OfflineQueue::Fate fate = queue.watchedFate(watching_);
+    if (fate == OfflineQueue::Fate::Waiting) {
+        return false;
+    }
+    // a message dropped unsent means the session was not delivered. A save reported as failed may still have
+    // written its record: the newest record must be the one watched before its flag is cleared
+    bool delivered = fate == OfflineQueue::Fate::Delivered && newestHolds(watching_);
+    watching_[0] = '\0';  // once either way: a flag that cannot be written is not retried on every pass
+    return delivered && markDelivered();
 }
 
 bool Outbox::markDelivered() {

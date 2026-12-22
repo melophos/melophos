@@ -4,6 +4,7 @@ import hmac
 import ipaddress
 import logging
 
+from starlette.exceptions import HTTPException
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 MAX_BODY = 8 * 1024 * 1024
@@ -12,16 +13,19 @@ MAX_BODY = 8 * 1024 * 1024
 class BodyLimit:
     """Answers 413 for a body over the cap, by header when it is honest and by counting when it is not."""
 
-    def __init__(self, app: ASGIApp, max_bytes: int = MAX_BODY) -> None:
+    def __init__(self, app: ASGIApp, max_bytes: int = MAX_BODY, larger: dict[str, int] | None = None) -> None:
         self.app = app
         self.max_bytes = max_bytes
+        # exact POST paths that may take more, each with its own cap. Every other route keeps max_bytes
+        self.larger = dict(larger or {})
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
+        cap = self.larger.get(scope["path"], self.max_bytes) if scope["method"] == "POST" else self.max_bytes
         declared = dict(scope["headers"]).get(b"content-length")
-        if declared is not None and declared.isdigit() and int(declared) > self.max_bytes:
+        if declared is not None and declared.isdigit() and int(declared) > cap:
             await self._refuse(send)
             return
         seen = 0
@@ -32,9 +36,10 @@ class BodyLimit:
             message = await receive()
             if message["type"] == "http.request":
                 seen += len(message.get("body", b""))
-                if seen > self.max_bytes:
+                if seen > cap:
                     refused = True
-                    return {"type": "http.request", "body": b"", "more_body": False}
+                    # raised, not a short final chunk, so a route reading the body stops before it keeps anything
+                    raise HTTPException(status_code=413, detail="the request body is too large")
             return message
 
         started = False

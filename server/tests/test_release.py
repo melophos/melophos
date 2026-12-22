@@ -10,10 +10,12 @@ import http.server
 import json
 import os
 import re
+import shlex
 import shutil
 import stat
 import subprocess
 import threading
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -142,6 +144,72 @@ def test_no_image_tag_latest_anywhere_in_the_deploy_files():
         assert "latest-pg" not in text, path
 
 
+def compose_services() -> dict:
+    return yaml.safe_load((DEPLOY / "docker-compose.yml").read_text())["services"]
+
+
+def test_the_compose_file_passes_the_docs_switch_and_leaves_it_off():
+    services = compose_services()
+    # the server and the worker share one environment block and only named variables reach a container
+    for name in ("server", "worker"):
+        assert services[name]["environment"]["API_DOCS"] == "${API_DOCS:-false}", name
+    example = (DEPLOY / ".env.example").read_text().splitlines()
+    assert "API_DOCS=false" in example
+
+
+def test_every_service_is_hardened():
+    services = compose_services()
+    assert set(services) >= {"db", "db-roles", "migrate", "mqtt", "server", "worker", "prometheus", "grafana"}
+    for name, service in services.items():
+        assert service.get("security_opt") == ["no-new-privileges:true"], name
+        assert service.get("cap_drop") == ["ALL"], name
+        assert service.get("read_only") is True, name
+        assert "privileged" not in service and "network_mode" not in service, name
+    # only the database gets capabilities back: its entrypoint starts as root, owns its folder and drops to postgres
+    given = {name: service.get("cap_add") for name, service in services.items() if service.get("cap_add")}
+    assert given == {"db": ["CHOWN", "DAC_OVERRIDE", "FOWNER", "SETGID", "SETUID"]}
+
+
+def test_every_place_a_service_writes_is_a_volume_or_a_tmpfs():
+    services = compose_services()
+    # a tmpfs is "path" or "path:options" and a writable volume is "source:path"
+    mounts = {
+        name: [str(t).split(":")[0] for t in service.get("tmpfs", [])]
+        + [str(v).split(":")[1] for v in service.get("volumes", []) if not str(v).endswith(":ro")]
+        for name, service in services.items()
+    }
+    assert "/tmp" in mounts["worker"]  # the loops' heartbeat files, see worker/main.py
+    assert "/tmp" in mounts["server"]
+    # the listeners start.sh writes and the health check's options file
+    assert {"/mosquitto/conf.d", "/mosquitto/data", "/tmp"} <= set(mounts["mqtt"])
+    assert "mktemp" in (DEPLOY / "mosquitto" / "healthcheck.sh").read_text()
+    assert {"/var/lib/postgresql/data", "/var/run/postgresql", "/tmp"} <= set(mounts["db"])
+    assert "/prometheus" in mounts["prometheus"]
+    assert {"/var/lib/grafana", "/tmp"} <= set(mounts["grafana"])
+    # the heartbeat folder the health check reads is the one the tmpfs covers
+    assert 'os.getenv("WORKER_HEARTBEAT_DIR", "/tmp")' in (SERVER / "worker" / "main.py").read_text()
+    assert "WORKER_HEARTBEAT_DIR" not in (DEPLOY / "docker-compose.yml").read_text()
+
+
+def test_restore_never_copies_into_the_read_only_database_service():
+    # docker cp refuses a container with a read-only root, even into a tmpfs
+    assert "compose cp" not in (DEPLOY / "restore.sh").read_text()
+
+
+def test_the_engine_wheel_script_uses_the_images_compiler_and_hashed_build_tools():
+    script = (DEPLOY / "build-engine-wheel.sh").read_text()
+    dockerfile = (SERVER / "Dockerfile").read_text()
+    engine = re.search(r"^FROM (rust:\S+@sha256:[0-9a-f]{64}) AS engine$", dockerfile, re.M).group(1)
+    assert engine in script
+    assert re.search(r"rust:[^@\s]+-slim", script.replace(engine, "")) is None  # no second, unpinned image
+    assert "--require-hashes" in script and "requirements-engine.lock" in script
+    assert "maturin>=" not in script and 'pip install -q "maturin' not in script
+    # the same python packages from Debian as the image's engine stage
+    apt = re.search(r"apt-get install[^\n]*\\\n\s*(python3=[^\n]*)", dockerfile).group(1).split()
+    for package in apt:
+        assert package in script, package
+
+
 def test_the_base_images_are_pinned_by_digest():
     for path in [SERVER / "Dockerfile", DEPLOY / "mosquitto" / "Dockerfile"]:
         froms = re.findall(r"^FROM (\S+)", path.read_text(), re.M)
@@ -225,7 +293,12 @@ def lock_names(path: Path) -> set[str]:
 
 
 def test_every_locked_package_has_a_version_and_hashes():
-    for name in ("requirements.lock", "requirements-build.lock", "requirements-engine.lock"):
+    for name in (
+        "requirements.lock",
+        "requirements-build.lock",
+        "requirements-engine.lock",
+        "requirements-dev.lock",
+    ):
         text = (SERVER / name).read_text()
         packages = re.split(r"\n(?=[A-Za-z0-9._-]+==)", text)[1:] if "==" in text else []
         assert packages, name
@@ -248,6 +321,40 @@ def test_every_dependency_in_pyproject_is_in_the_lock():
     assert "maturin" in lock_names(SERVER / "requirements-engine.lock")
 
 
+def test_the_dev_lock_holds_the_dev_extra_and_the_image_lock_does_not():
+    extra = re.search(r"^dev = \[(.*?)\]", (SERVER / "pyproject.toml").read_text(), re.M | re.S).group(1)
+    wanted = {m.lower() for m in re.findall(r'^\s*"([A-Za-z0-9._-]+)', extra, re.M)}
+    assert {"pytest", "pyyaml"} <= wanted
+    script = (SERVER / "lock-requirements.sh").read_text()
+    assert wanted <= lock_names(SERVER / "requirements-dev.lock")
+    assert lock_names(SERVER / "requirements.lock") <= lock_names(SERVER / "requirements-dev.lock")
+    # nothing the server or worker imports needs these, so the image carries none of them. pyyaml stays: the
+    # standard extra of uvicorn brings it
+    assert not {"pytest", "ruff", "mypy", "jsonschema"} & lock_names(SERVER / "requirements.lock")
+    # the audio import's object storage client sends with httpx, so it ships in the image and is no dev extra
+    runtime_deps = tomllib.loads((SERVER / "pyproject.toml").read_text())["project"]["dependencies"]
+    assert "httpx" in {re.match(r"[A-Za-z0-9._-]+", d).group(0).lower() for d in runtime_deps}
+    assert "httpx" not in wanted
+    assert {"httpx", "httpcore"} <= lock_names(SERVER / "requirements.lock")
+    # held to the runtime lock, so installing both never meets one package at two versions
+    runtime = re.findall(r"^([A-Za-z0-9._-]+==\S+)", (SERVER / "requirements.lock").read_text(), re.M)
+    dev = set(re.findall(r"^([A-Za-z0-9._-]+==\S+)", (SERVER / "requirements-dev.lock").read_text(), re.M))
+    assert set(runtime) <= dev
+    assert "-c requirements.lock" in script
+    assert "requirements-dev.lock" in script and "--extra dev" in script
+
+
+def test_the_image_caps_websocket_frames_and_never_inflates_them():
+    text = (SERVER / "Dockerfile").read_text()
+    [cmd] = re.findall(r"^CMD (\[.*?\])$", text.replace("\\\n", ""), re.M | re.S)
+    args = json.loads(cmd)
+    assert args[:3] == ["uvicorn", "app.main:app_factory", "--factory"]
+    # a room peer could otherwise send a frame up to uvicorn's 16 MiB default or a small one that inflates
+    assert args[args.index("--ws-max-size") + 1] == "32768"
+    assert args[args.index("--ws-per-message-deflate") + 1] == "false"
+    assert "--no-proxy-headers" in args
+
+
 def test_the_image_installs_only_from_hashed_lock_files_and_pins_what_it_takes_from_apt():
     text = (SERVER / "Dockerfile").read_text()
     installs = [line for line in text.splitlines() if "pip install" in line]
@@ -264,10 +371,8 @@ def test_the_image_installs_only_from_hashed_lock_files_and_pins_what_it_takes_f
 
 def test_ci_regenerates_the_locks_and_fails_when_they_differ():
     ci = (WORKFLOWS / "ci.yml").read_text()
-    assert (
-        "./lock-requirements.sh" in ci
-        and "git diff --exit-code -- requirements.lock requirements-build.lock requirements-engine.lock" in ci
-    )
+    locks = "requirements.lock requirements-build.lock requirements-engine.lock requirements-dev.lock"
+    assert "./lock-requirements.sh" in ci and f"git diff --exit-code -- {locks}" in ci
     script = (SERVER / "lock-requirements.sh").read_text()
     assert "--generate-hashes" in script and "--exclude-newer" in script and "--universal" in script
 
@@ -299,6 +404,94 @@ def test_every_job_in_every_workflow_has_a_timeout():
 def test_ci_never_cancels_a_run_on_main():
     ci = workflow(WORKFLOWS / "ci.yml")
     assert ci["concurrency"]["cancel-in-progress"] == "${{ github.ref != 'refs/heads/main' }}"
+
+
+PIP_INSTALL = re.compile(r"(?:^|\s)(?:python3? -m )?pip3? install\b")
+# the pip options that take a value, so the value is not read as a package
+PIP_VALUE_OPTIONS = {
+    "-e",
+    "--editable",
+    "-f",
+    "--find-links",
+    "-i",
+    "--index-url",
+    "--extra-index-url",
+    "-t",
+    "--target",
+}
+# the pip options whose value is a requirements or constraints file
+FILE_OPTIONS = {"-r", "--requirement", "-c", "--constraint"}
+
+
+def run_commands_in(job: dict) -> list[tuple[Path, str]]:
+    """Every command in a job's run steps with continued lines joined. Each comes with the folder it runs in."""
+    default = job.get("defaults", {}).get("run", {}).get("working-directory", ".")
+    commands = []
+    for step in job.get("steps", []):
+        folder = ROOT / step.get("working-directory", default)
+        for line in str(step.get("run", "")).replace("\\\n", " ").splitlines():
+            commands += [(folder, part.strip()) for part in re.split(r"&&|\|\||;", line) if part.strip()]
+    return commands
+
+
+def run_commands(job: dict) -> list[str]:
+    """Every command in a job's run steps, with continued lines joined."""
+    return [command for _, command in run_commands_in(job)]
+
+
+def unpinned_packages(command: str, folder: Path = ROOT) -> list[str]:
+    """The packages a pip install names without an exact version, here or in a constraints file it passes."""
+    words = shlex.split(command)
+    args = words[words.index("install") + 1 :]
+    # --no-index takes only local files, so nothing named comes from the index
+    if "--no-index" in args:
+        return []
+    named, constraints = [], []
+    for before, arg in zip([None, *args], args, strict=False):
+        # a requirements or constraints file is read for what it pins, never taken as a package itself
+        if before in ("-c", "--constraint"):
+            constraints.append(folder / arg)
+        if re.match(r"(-c|--constraint)=", arg):
+            constraints.append(folder / arg.split("=", 1)[1])
+        if arg.startswith("-") or before in PIP_VALUE_OPTIONS | FILE_OPTIONS:
+            continue
+        # a path or a built file is the code of this repository, not a package from the index
+        if arg.startswith((".", "/")) or "/" in arg or arg.endswith(".whl"):
+            continue
+        named.append(arg)
+    pinned = {
+        re.split(r"==", line, maxsplit=1)[0].strip().lower()
+        for path in constraints
+        if path.is_file()
+        for line in path.read_text().splitlines()
+        if "==" in line and not line.lstrip().startswith("#")
+    }
+    return [name for name in named if "==" not in name and name.lower() not in pinned]
+
+
+def test_every_workflow_pins_its_runner_and_the_tools_it_installs():
+    # a moving runner image, an unlocked cargo build or a version range changes a run with no change in this repository
+    for path in all_workflows():
+        assert not re.search(r"-latest\b", path.read_text()), f"{path.name} runs on a moving runner image"
+        for name, job in workflow(path)["jobs"].items():
+            for folder, command in run_commands_in(job):
+                words = command.split()
+                # a command may start with its own environment, as in RUSTFLAGS=... cargo build
+                while words and re.match(r"[A-Za-z_][A-Za-z0-9_]*=", words[0]):
+                    words = words[1:]
+                if words[:1] == ["cargo"] and words[1:2] in (["build"], ["test"], ["clippy"]):
+                    assert "--locked" in words, (path.name, name, command)
+                if PIP_INSTALL.search(command):
+                    assert not unpinned_packages(command, folder), (path.name, name, command)
+    # the server is tested against the exact packages that ship: three hashed locks, nothing resolved
+    server = workflow(WORKFLOWS / "ci.yml")["jobs"]["server"]
+    locks = {"requirements.lock", "requirements-build.lock", "requirements-dev.lock"}
+    hashed = [
+        words
+        for words in (shlex.split(command) for command in run_commands(server) if PIP_INSTALL.search(command))
+        if "--require-hashes" in words and "--no-deps" in words and locks <= set(words)
+    ]
+    assert hashed, "the server job does not install its three hashed locks"
 
 
 def test_the_gitleaks_download_is_checked_against_a_checksum():
@@ -494,12 +687,12 @@ def test_the_broker_health_check_reads_its_password_from_a_file_and_not_from_an_
 
 @needs_docker
 def test_the_health_check_tells_a_working_broker_from_a_wrong_password_and_never_shows_the_password():
-    name = "melophos-rtest-broker"
-    image = "melophos-mqtt-test:local"
-    run("docker", "rm", "-f", name)
-    built = run("docker", "build", "-q", "-t", image, str(DEPLOY / "mosquitto"))
-    assert built.returncode == 0, built.stderr
+    # the container and the image tag belong to this run, so a second run on the machine cannot remove them
+    name = f"melophos-rtest-broker-{os.getpid()}"
+    image = f"melophos-mqtt-test:{os.getpid()}"
     try:
+        built = run("docker", "build", "-q", "-t", image, str(DEPLOY / "mosquitto"))
+        assert built.returncode == 0, built.stderr
         up = run(
             "docker",
             "run",
@@ -1000,3 +1193,17 @@ def test_the_guide_verifies_the_installer_with_the_publishing_workflow_named():
         "--signer-workflow melophos/melophos/.github/workflows/publish-images.yml" in line
         and "--source-ref refs/tags/" in line
     )
+
+
+def test_the_tests_run_on_the_same_database_image_as_a_deployment():
+    test_stack = yaml.safe_load((SERVER / "tests" / "infra" / "compose.yml").read_text())["services"]
+    assert test_stack["testdb"]["image"] == compose_services()["db"]["image"]
+
+
+def test_the_database_counts_as_ready_only_once_it_answers_over_tcp():
+    # the image's first start runs a set-up server on its socket only, so a check over the socket passes too early.
+    # A check over TCP fails all through that start, so it needs a start period of minutes before failures count
+    test_stack = yaml.safe_load((SERVER / "tests" / "infra" / "compose.yml").read_text())["services"]
+    for check in (compose_services()["db"]["healthcheck"], test_stack["testdb"]["healthcheck"]):
+        assert "pg_isready -h 127.0.0.1 " in check["test"][1]
+        assert re.fullmatch(r"[1-9]\d*m", check["start_period"]), check

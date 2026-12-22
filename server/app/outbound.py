@@ -4,8 +4,9 @@ Defences, all of which have tests:
 - the address is checked when it is saved and again when it is used, after the name is resolved
 - every resolved address must be globally routable, so loopback, private, link-local (including cloud metadata
   at 169.254.169.254), carrier-grade NAT, multicast, reserved and documentation ranges are refused
-- the connection goes to the address that was checked, with the original name only as the Host header and TLS
-  name, so the name cannot resolve somewhere else between the check and the connection
+- the connection goes to an address that was checked, with the original name only as the Host header and TLS
+  name, so the name cannot resolve somewhere else between the check and the connection. Each checked address is
+  tried in turn, IPv4 first, so a container with no IPv6 route still reaches a host that has both
 - redirects are never followed and the reply body is read only up to a small cap
 - the call runs on plain sockets with a real deadline for the whole of it: every step is given only the time that
   is left and a timer shuts the socket down when the deadline arrives, so even a receiver that sends one byte at a
@@ -164,6 +165,22 @@ def _wrap_tls(sock: socket.socket, hostname: str, timeout: float) -> socket.sock
     return context.wrap_socket(sock, server_hostname=hostname)
 
 
+def _first_to_connect(
+    connector: Connector, addresses: list[str], port: int, left: Callable[[], float]
+) -> socket.socket:
+    """The first checked address that answers, IPv4 before IPv6. Every try shares the call's one deadline."""
+    ordered = sorted(addresses, key=lambda a: ":" in a)
+    last: OSError | None = None
+    for address in ordered:
+        # outside the try, so a spent deadline ends the call instead of moving on to the next address
+        wait = min(CONNECT_TIMEOUT, left())
+        try:
+            return connector(address, port, wait)
+        except OSError as error:
+            last = error
+    raise last if last is not None else OSError("no address to connect to")
+
+
 def post_json(
     url: str,
     body: bytes,
@@ -198,7 +215,7 @@ def post_json(
     sock: socket.socket | None = None
     timer: threading.Timer | None = None
     try:
-        sock = connector(dest.addresses[0], dest.port, min(CONNECT_TIMEOUT, left()))
+        sock = _first_to_connect(connector, dest.addresses, dest.port, left)
         raw = sock
 
         def kill() -> None:

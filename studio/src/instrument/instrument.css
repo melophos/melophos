@@ -93,13 +93,15 @@
 }
 
 /* the lights on the rail */
-.kb-svg .light[data-cue="next"][data-hand="right"] .disc {
+.kb-svg .light[data-cue="next"][data-hand="right"] .disc,
+.kb-svg .light[data-cue="remote"][data-hand="right"] .disc {
   display: block;
   fill: var(--light-right);
 }
 
 /* the left hand is dimmer than the right as a second signal, 70 per cent, as the hub's bar shows it */
-.kb-svg .light[data-cue="next"][data-hand="left"] .square {
+.kb-svg .light[data-cue="next"][data-hand="left"] .square,
+.kb-svg .light[data-cue="remote"][data-hand="left"] .square {
   display: block;
   fill: var(--light-left);
   opacity: 0.7;
@@ -137,12 +139,14 @@
 
 /* the same shapes on the key itself, in ink on the pale fills and white on the dark ones */
 .kb-svg .key[data-cue="next"][data-hand="right"] .mark .disc,
+.kb-svg .key[data-cue="remote"][data-hand="right"] .mark .disc,
 .kb-svg .key[data-held="true"] .mark .disc {
   display: block;
   fill: var(--key-ink);
 }
 
-.kb-svg .key[data-cue="next"][data-hand="left"] .mark .square {
+.kb-svg .key[data-cue="next"][data-hand="left"] .mark .square,
+.kb-svg .key[data-cue="remote"][data-hand="left"] .mark .square {
   display: block;
   fill: var(--on-key-fill);
 }
@@ -184,13 +188,15 @@
 
 /* fills: an ink outline on every lit key, because amber against a white key is 1.6 to 1 */
 .kb-svg .key[data-cue="next"][data-hand="right"] .body,
+.kb-svg .key[data-cue="remote"][data-hand="right"] .body,
 .kb-svg .key[data-held="true"] .body {
   fill: var(--light-right);
   stroke: var(--key-ink);
   stroke-width: 3;
 }
 
-.kb-svg .key[data-cue="next"][data-hand="left"] .body {
+.kb-svg .key[data-cue="next"][data-hand="left"] .body,
+.kb-svg .key[data-cue="remote"][data-hand="left"] .body {
   fill: var(--key-left-fill);
   stroke: var(--key-ink);
   stroke-width: 3;
@@ -272,6 +278,7 @@
   }
 
   .kb-svg .key[data-cue="next"] .body,
+  .kb-svg .key[data-cue="remote"] .body,
   .kb-svg .key[data-held="true"] .body,
   .kb-svg .key[data-cue="wrong"] .body {
     fill: Highlight;
@@ -288,6 +295,7 @@
   }
 
   .kb-svg .key[data-cue="next"] .mark .shape,
+  .kb-svg .key[data-cue="remote"] .mark .shape,
   .kb-svg .key[data-cue="wrong"] .mark .shape {
     fill: HighlightText;
     stroke: HighlightText;

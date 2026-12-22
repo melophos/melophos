@@ -14,9 +14,9 @@ What the server needs from the engine's Python module:
 
 where each pair is (t_ms, note) in milliseconds from the start and `result.score` has `hits`, `misses`, `wrong`,
 `late`, `unsure`, `accuracy`, `mean_timing_error_ms` (or None), `final_speed_ppm`, `hands`, `played_expected` and
-`played_accuracy`. The accuracy figures are the engine's and are never worked out again here, so an unsure press can
-never be counted for or against a player by this code. A piece over 100 000 notes is refused here before it reaches
-the engine.
+`played_accuracy`. Through `CoreScorer` the accuracy figures are the engine's and are never worked out again here, so
+an unsure press can never be counted for or against a player by this code. The stand-in has no unsure: every
+unmatched press is wrong. A piece over 100 000 notes is refused here before it reaches the engine.
 
 The one call into the engine is `CoreScorer.score` below. What the caller knows about the session (which hand was
 practised, where the learner started, jumps they asked for) goes in as `ScoreHints`. No hub message or session field
@@ -77,7 +77,14 @@ class Scorer(Protocol):
 
 
 class StandInScorer:
-    """Matches each expected note to the nearest unused press of the same pitch inside a timing window."""
+    """The engine's plain scorer (`score` in core/src/score.rs) written again in Python, for running without the
+    engine. It does not follow tempo, which the engine's `follow` does, so it is for development only.
+
+    Each expected note, in the order given, takes the closest unused press of the same pitch inside the timing
+    window. Of two presses equally close the earlier wins, then the one given first. Presses left over are wrong
+    and count against accuracy, so pressing every key cannot score 100%. Accuracy is hits over expected notes plus
+    wrong presses and a piece with no notes played with no presses scores 1.0, as in the engine.
+    """
 
     def __init__(self, window_ms: int = WINDOW_MS) -> None:
         self._window = window_ms
@@ -89,27 +96,36 @@ class StandInScorer:
         hands: Sequence[str | None] | None = None,
         hints: ScoreHints | None = None,
     ) -> Score:
-        if not expected:
-            return Score(0, 0, len(played), 0.0)
-        by_note: dict[int, list[int]] = {}
-        for t, note in sorted(played):
-            by_note.setdefault(note, []).append(t)
-        hits = 0
+        # the presses of each pitch in time order, ties by the order given
+        by_note: dict[int, list[tuple[int, int]]] = {}
+        for index, (t, note) in enumerate(played):
+            by_note.setdefault(note, []).append((t, index))
+        for presses in by_note.values():
+            presses.sort()
         used: dict[int, set[int]] = {}
-        for t, note in sorted(expected):
-            candidates = by_note.get(note, [])
+        hits = 0
+        error_sum = 0
+        for t, note in expected:
+            presses = by_note.get(note, [])
             taken = used.setdefault(note, set())
-            best = None
-            for i, pressed in enumerate(candidates):
-                if i in taken or abs(pressed - t) > self._window:
-                    continue
-                if best is None or abs(pressed - t) < abs(candidates[best] - t):
+            best: int | None = None
+            for i, (pressed, _) in enumerate(presses):
+                # strictly closer only, so the earlier of two equal presses is kept
+                if i not in taken and (best is None or abs(pressed - t) < abs(presses[best][0] - t)):
                     best = i
-            if best is not None:
+            if best is not None and abs(presses[best][0] - t) <= self._window:
                 taken.add(best)
                 hits += 1
+                error_sum += abs(presses[best][0] - t)
         wrong = len(played) - hits
-        return Score(hits, len(expected) - hits, wrong, round(hits / len(expected), 3))
+        judged = len(expected) + wrong
+        return Score(
+            hits,
+            len(expected) - hits,
+            wrong,
+            1.0 if judged == 0 else hits / judged,
+            error_sum / hits if hits else None,
+        )
 
 
 class CoreScorer:

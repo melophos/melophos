@@ -1,0 +1,14 @@
+{
+  "name": "melophos-installer-e2e",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Browser checks of the firmware installer page",
+  "license": "AGPL-3.0-or-later",
+  "type": "module",
+  "scripts": {
+    "test": "playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.65.2"
+  }
+}

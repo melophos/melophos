@@ -3,6 +3,7 @@ import random
 import re
 import threading
 import time
+from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -25,7 +26,7 @@ from .test_ingest import finish, notes
 # what docs/integrations.md promises, as a schema
 PAYLOAD_SCHEMA = {
     "type": "object",
-    "required": ["event", "session_id", "device_id", "profile_id", "started_at", "summary"],
+    "required": ["event", "session_id", "device_id", "profile_id", "started_at", "end_reason", "summary"],
     "additionalProperties": False,
     "properties": {
         "event": {"const": "session.finished"},
@@ -33,6 +34,7 @@ PAYLOAD_SCHEMA = {
         "device_id": {"type": "string"},
         "profile_id": {"type": "string"},
         "started_at": {"type": "string"},
+        "end_reason": {"enum": ["message", "quiet"]},
         "summary": {
             "type": "object",
             "required": ["duration_ms", "notes_played", "unique_notes"],
@@ -106,6 +108,7 @@ def test_a_finished_session_is_delivered_with_the_documented_payload(world, disp
     assert payload["session_id"] == session["id"]
     assert payload["device_id"] == world.hub.device_id
     assert payload["summary"] == session["summary"]
+    assert payload["end_reason"] == session["end_reason"] == "message"
     headers = {k.lower(): v for k, v in got["headers"].items()}
     assert verify(
         world.ep["secret"], headers["melophos-timestamp"], headers["melophos-signature"], got["body"]
@@ -471,6 +474,107 @@ def test_the_connection_goes_to_the_checked_address_with_the_name_kept_for_tls()
     assert result.ok
     assert (seen["address"], seen["port"], seen["server_name"]) == (GOOD, 443, "good.example")
     assert b"Host: good.example\r\n" in seen["request"]
+
+
+GOOD_V6 = "2606:2800:220:1:248:1893:25c8:1946"
+
+
+def answering_receiver():
+    """A loopback listener that answers one request with 204, for tests that pick the address the call reaches."""
+    import socket
+
+    server = socket.socket()
+    server.bind(("127.0.0.1", 0))
+    server.listen(1)
+
+    def reply():
+        with suppress(OSError):
+            conn, _ = server.accept()
+            conn.recv(65536)
+            conn.sendall(b"HTTP/1.1 204 No Content\r\n\r\n")
+            conn.close()
+
+    threading.Thread(target=reply, daemon=True).start()
+    return server
+
+
+@pytest.mark.no_clean
+def test_a_host_with_both_kinds_of_address_is_tried_ipv4_first_then_the_next_checked_address():
+    import socket
+
+    server = answering_receiver()
+    tried = []
+
+    def connector(address, port, timeout):
+        tried.append(address)
+        if address == "1.1.1.1":
+            raise ConnectionRefusedError  # the first IPv4 address is down, as one of a pool may be
+        return socket.create_connection(("127.0.0.1", server.getsockname()[1]), timeout=timeout)
+
+    # the resolver's order puts IPv6 first, as a text sort of the addresses does
+    result = post_json(
+        "https://both.example/hook",
+        b"{}",
+        {},
+        resolver=fake_dns({"both.example": [GOOD_V6, "1.1.1.1", GOOD]}),
+        connector=connector,
+        tls_wrapper=lambda sock, hostname, timeout: sock,
+    )
+    server.close()
+    assert result.ok
+    assert tried == ["1.1.1.1", GOOD]  # IPv4 before IPv6 and on past the one that is down
+
+
+@pytest.mark.no_clean
+def test_an_unreachable_ipv6_address_falls_back_to_ipv4_and_every_address_failing_is_one_failure():
+    import socket
+
+    server = answering_receiver()
+    tried = []
+
+    def no_ipv6_route(address, port, timeout):
+        tried.append(address)
+        if ":" in address:
+            raise OSError(101, "Network is unreachable")
+        return socket.create_connection(("127.0.0.1", server.getsockname()[1]), timeout=timeout)
+
+    both = fake_dns({"both.example": [GOOD_V6, GOOD]})
+    tls = lambda sock, hostname, timeout: sock  # noqa: E731
+    assert post_json(
+        "https://both.example/hook", b"{}", {}, resolver=both, connector=no_ipv6_route, tls_wrapper=tls
+    ).ok
+    assert tried == [GOOD]
+    server.close()
+
+    tried.clear()
+
+    def nothing_answers(address, port, timeout):
+        tried.append(address)
+        raise ConnectionRefusedError
+
+    result = post_json("https://both.example/hook", b"{}", {}, resolver=both, connector=nothing_answers)
+    assert result == SendResult(False, None, "connection failed: ConnectionRefusedError")
+    assert tried == [GOOD, GOOD_V6]
+
+
+@pytest.mark.no_clean
+def test_every_address_shares_the_one_deadline(monkeypatch):
+    monkeypatch.setattr(outbound, "DEADLINE_SECONDS", 0.6)
+    tried = []
+
+    def slow(address, port, timeout):
+        tried.append(address)
+        time.sleep(timeout)  # each address hangs for as long as it is given
+        raise TimeoutError
+
+    addresses = ["1.1.1.1", "1.0.0.1", GOOD, "8.8.8.8"]
+    started = time.monotonic()
+    result = post_json(
+        "https://slow.example/hook", b"{}", {}, resolver=fake_dns({"slow.example": addresses}), connector=slow
+    )
+    assert result == SendResult(False, None, "timed out")
+    assert time.monotonic() - started < 1.5
+    assert tried == ["1.1.1.1"]  # the first took the whole deadline, so no other was tried
 
 
 def test_redirects_are_refused(receiver, world, dispatcher):

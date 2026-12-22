@@ -3,6 +3,15 @@
 .env.*
 !.env.example
 
+# keys and certificates: a signing key, a TLS key or a broker certificate made locally is never committed.
+# the update public key is copied into firmware/include/secrets.h, so its file is a local output too
+*.key
+*.pem
+*.p12
+*.pfx
+update.pub
+server/deploy/mosquitto/certs/
+
 # python
 __pycache__/
 *.py[cod]
@@ -20,6 +29,7 @@ node_modules/
 studio/dist/
 studio/dist-specimen/
 studio/.lighthouseci/
+studio/.lighthouseci-specimen/
 studio/test-results/
 studio/playwright-report/
 studio/specimen-screenshots/

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { renderMarkdown, rewriteHref } from "../src/lib/markdown.ts";
+import { leavesSite, renderMarkdown, rewriteHref } from "../src/lib/markdown.ts";
 import { parseFlowchart, parseSequence } from "../src/lib/mermaid.ts";
 import { parseCsv } from "../src/lib/hardware.ts";
 
@@ -11,6 +11,54 @@ describe("links", () => {
   it("leave addresses and fragments alone", () => {
     expect(rewriteHref("https://example.com", options)).toBe("https://example.com");
     expect(rewriteHref("#top", options)).toBe("#top");
+    expect(rewriteHref("mailto:hello@example.com", options)).toBe("mailto:hello@example.com");
+  });
+  it("refuse a scheme that runs code or carries its own page, however it is written", () => {
+    for (const href of ["javascript:alert(1)", "JavaScript:alert(1)", " javascript:alert(1)", "java\tscript:alert(1)", "java\nscript:x", "java\rscript:x", "data:text/html,<b>x</b>", "vbscript:msgbox(1)", "\u0001javascript:x"]) {
+      expect(() => rewriteHref(href, options), JSON.stringify(href)).toThrow(/link/);
+    }
+    expect(() => renderMarkdown("[x](javascript:alert(1))", options)).toThrow(/link/);
+    expect(() => renderMarkdown("[x][a]\n\n[a]: javascript:alert(1)", options)).toThrow(/link/);
+  });
+  it("allow only http, https and mailto among the schemes", () => {
+    for (const href of ["file:///etc/passwd", "ftp://example.com/a", "tel:+441234567890", "blob:https://example.com/a", "intent://a"]) {
+      expect(() => rewriteHref(href, options), href).toThrow(/scheme/);
+    }
+    expect(rewriteHref("HTTPS://example.com", options)).toBe("HTTPS://example.com");
+    // a colon after something that is not a scheme is a path, as it is to a browser
+    expect(rewriteHref("notes on 2:4.md", options)).toContain("github.com");
+  });
+  it("refuse two slashes without a scheme, which a browser reads as another host", () => {
+    for (const href of ["//evil.example/a", "/\\evil.example/a", "\\\\evil.example/a", " //evil.example/a", "\t//evil.example/a"]) {
+      expect(() => rewriteHref(href, options), JSON.stringify(href)).toThrow(/another host/);
+    }
+    expect(() => renderMarkdown("[x](//evil.example/a)", options)).toThrow(/another host/);
+    expect(leavesSite("//evil.example/a")).toBe(true);
+    expect(leavesSite("/\\evil.example")).toBe(true);
+    expect(leavesSite("\\\\evil.example")).toBe(true);
+    expect(leavesSite("/docs/protocol/")).toBe(false);
+  });
+  it("refuse http or https without two slashes, which a browser reads against the page's own address", () => {
+    // on the https site, http:evil.example is http://evil.example/ and it would carry no mark that it leaves
+    for (const href of ["http:evil.example", "http:/evil.example", "HTTP:evil.example/a", "https:evil.example", "http:\\\\evil.example", " http:evil.example"]) {
+      expect(() => rewriteHref(href, options), JSON.stringify(href)).toThrow(/in full/);
+    }
+    expect(() => renderMarkdown("[x](http:evil.example)", options)).toThrow(/link/);
+    expect(() => renderMarkdown("![x](https:evil.example/a.png)", options)).toThrow(/image/);
+    expect(rewriteHref("HTTP://example.com/a", options)).toBe("HTTP://example.com/a");
+    expect(renderMarkdown("[x](HTTPS://example.com/a)", options).html).toContain("(opens another site)");
+  });
+});
+
+describe("images", () => {
+  it("refuse a source that runs code, carries its own page or names another host, inline or by reference", () => {
+    for (const source of ["![x](javascript:alert(1))", "![x][a]\n\n[a]: javascript:alert(1)", "![x](data:image/png;base64,AAAA)", "![x](//evil.example/a.png)", "![x][a]\n\n[a]: //evil.example/a.png"]) {
+      expect(() => renderMarkdown(source, options), source).toThrow(/image/);
+    }
+  });
+  it("keep a source in the repository or on the web", () => {
+    expect(renderMarkdown("![x](images/a.png)", options).html).toContain('src="images/a.png"');
+    expect(renderMarkdown("![x][a]\n\n[a]: https://example.com/a.png", options).html).toContain('src="https://example.com/a.png"');
   });
 });
 

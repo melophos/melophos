@@ -13,8 +13,9 @@ by someone who captured it and a reordered message all fail that test and are co
 """
 
 import logging
+import threading
 import time
-from collections import OrderedDict, deque
+from collections import OrderedDict
 from collections.abc import Callable
 from enum import StrEnum
 from uuid import UUID
@@ -50,8 +51,21 @@ MESSAGES = Counter("melophos_mqtt_messages_total", "Hub messages by outcome", ["
 
 MAX_BOOT_JUMP = 1000  # power-ups between two messages. A hub is not switched on a thousand times unseen
 MAX_FIRST_BOOT = 1_000_000
-RATE_MESSAGES = 100  # per device per window, a hub sends about 5 a second at most
-RATE_WINDOW_S = 10.0
+# a hub's allowance is a token bucket on the server's own clock. A playing hub sends about 4 messages a second and a
+# hub pacing itself sends one every 110 ms, so 10 a second on average leaves room for both. A hub that has been quiet
+# may send up to MESSAGE_CREDIT at once, which is what the broker hands over when the server comes back from an
+# outage: about 10 minutes of playing at 4 a second. Only time without messages from that hub earns credit, so nothing
+# a hub writes in a message (a time, a counter) can buy more. The broker keeps at most 20 000 messages for the server
+# and every hub shares that queue, so the credit stays well under it: eight hubs spending all of theirs at once would
+# fill it
+MESSAGE_RATE = 10.0  # messages a second from one hub, on average
+MESSAGE_CREDIT = 2_400  # messages a hub that has been quiet may send at once
+# the session message ends a session and without it nothing stored for the session is shown, so it never spends the
+# allowance above. It has its own, the hourly allowance for new sessions (SESSIONS_PER_HOUR in routers/sessions.py),
+# so a hub can end every session it may start
+SESSION_CREDIT = 120
+SESSION_RATE = SESSION_CREDIT / 3600  # session messages a second, on average
+REFUSAL_LOG_S = 10.0  # one log line for a hub in this long, however many of its messages were refused
 MAX_TRACKED_DEVICES = 10_000
 
 
@@ -77,6 +91,15 @@ def _printable(text: str) -> str:
     return "".join(c if c.isprintable() else "?" for c in text)[:80]
 
 
+def _log_refusals(device_id: str, count: int) -> None:
+    log.warning(
+        "refused messages from hub %s over its limit: %d in the %.0f s from the first",
+        device_id,
+        count,
+        REFUSAL_LOG_S,
+    )
+
+
 class IngestHandler:
     def __init__(
         self, pool: Pool, store: PgSessionStore, clock: Callable[[], float] = time.monotonic
@@ -84,7 +107,12 @@ class IngestHandler:
         self._pool = pool
         self._store = store
         self._clock = clock
-        self._recent: OrderedDict[str, deque[float]] = OrderedDict()
+        # the buckets, newest use last: hub id (and "/session" for the session message's own) to credit and when
+        self._recent: OrderedDict[str, tuple[float, float]] = OrderedDict()
+        # hub id to when its window of refusals opened and how many it holds, oldest window first. The ingest
+        # supervisor reports closed windows from its own thread, so the lock keeps the two from losing a count
+        self._refusals: dict[str, tuple[float, int]] = {}
+        self._refusals_lock = threading.Lock()
         self._limiter = RateLimiter(pool)
 
     def handle(self, topic: str, payload: bytes) -> Outcome:
@@ -94,10 +122,12 @@ class IngestHandler:
             # whatever one message does, the loop that called this must carry on for every other hub
             outcome, why = Outcome.error, type(error).__name__
         MESSAGES.labels(outcome=outcome.value).inc()
+        self.report_refusals()
         if outcome is Outcome.replayed:
             # a repeat is normal with QoS 1 redelivery, so it is counted and noted at info level only
             log.info("dropped a repeated hub message topic=%r", _printable(topic))
-        elif outcome is not Outcome.stored:
+        elif outcome not in (Outcome.stored, Outcome.rate_limited):
+            # a refusal over the limit is logged once for the hub's window by report_refusals, not each time
             log.warning(
                 "skipped hub message: %s (%s) topic=%r size=%d",
                 outcome.value,
@@ -113,7 +143,8 @@ class IngestHandler:
             return Outcome.bad_topic, "topic is not melophos/<device>/<kind>"
         if len(payload) > MAX_BYTES[parsed.kind]:
             return Outcome.too_large, f"over {MAX_BYTES[parsed.kind]} bytes"
-        if self._limited(parsed.device_id):
+        if self._limited(parsed.device_id, parsed.kind):
+            self._refused(parsed.device_id)
             return Outcome.rate_limited, "too many messages from this device"
         try:
             owner = self._paired_owner(parsed.device_id)
@@ -143,21 +174,48 @@ class IngestHandler:
             return Outcome.error, type(error).__name__
         return Outcome.stored, ""
 
-    def _limited(self, device_id: str) -> bool:
+    def _limited(self, device_id: str, kind: str = "notes") -> bool:
+        """True when this message is over the hub's allowance and must be skipped. Each message spends one from the
+        hub's bucket, which fills at the rate above on the server's clock, never past its credit. A bucket starts
+        full, when the server starts and for a hub it has not seen lately. The session message has a bucket of its
+        own. The oldest buckets are forgotten past MAX_TRACKED_DEVICES, so memory stays bounded."""
         now = self._clock()
-        window = self._recent.get(device_id)
-        if window is None:
-            window = self._recent[device_id] = deque()
-            if len(self._recent) > MAX_TRACKED_DEVICES:
-                self._recent.popitem(last=False)
-        else:
-            self._recent.move_to_end(device_id)
-        while window and now - window[0] > RATE_WINDOW_S:
-            window.popleft()
-        if len(window) >= RATE_MESSAGES:
-            return True
-        window.append(now)
-        return False
+        key, rate, credit = (
+            (f"{device_id}/session", SESSION_RATE, SESSION_CREDIT)
+            if kind == "session"
+            else (device_id, MESSAGE_RATE, MESSAGE_CREDIT)
+        )
+        held = self._recent.pop(key, None)
+        tokens = credit if held is None else min(credit, held[0] + (now - held[1]) * rate)
+        over = tokens < 1
+        self._recent[key] = (tokens if over else tokens - 1, now)
+        while len(self._recent) > MAX_TRACKED_DEVICES:
+            self._recent.popitem(last=False)
+        return over
+
+    def _refused(self, device_id: str) -> None:
+        with self._refusals_lock:
+            now = self._clock()
+            started, count = self._refusals.get(device_id, (now, 0))
+            if now - started >= REFUSAL_LOG_S:
+                # the hub's last window has closed without a report yet, so it is reported and this opens the next
+                del self._refusals[device_id]
+                _log_refusals(device_id, count)
+                started, count = now, 0
+            self._refusals[device_id] = (started, count + 1)
+
+    def report_refusals(self, everything: bool = False) -> None:
+        """One warning for each hub whose window of refusals has closed, with how many it held. It runs after every
+        message and on the ingest supervisor's tick, so a line comes within seconds of its window closing. When
+        ingest stops it runs with `everything`, so no count is left unlogged."""
+        with self._refusals_lock:
+            now = self._clock()
+            while self._refusals:
+                device_id, (started, count) = next(iter(self._refusals.items()))
+                if not everything and now - started < REFUSAL_LOG_S:
+                    break  # windows are kept in the order they opened, so every later one is still open
+                del self._refusals[device_id]
+                _log_refusals(device_id, count)
 
     def _paired_owner(self, device_id: str) -> UUID | None:
         with self._pool.connection() as conn:
@@ -193,13 +251,19 @@ class IngestHandler:
         ):
             raise _Reject(Outcome.rejected, "too many new sessions from this device this hour")
         row = conn.execute(
-            "SELECT id, started_at, ended_at, event_count FROM practice_sessions"
+            "SELECT id, started_at, ended_at, end_reason, event_count FROM practice_sessions"
             " WHERE device_id = %s AND session_ref = %s FOR UPDATE",
             (device_id, m.session_ref),
         ).fetchone()
         assert row is not None
         if row["ended_at"] is not None:
-            raise _Reject(Outcome.rejected, "that session is already finished")
+            if row["end_reason"] != "quiet":
+                raise _Reject(Outcome.rejected, "that session is already finished")
+            # the tidy-up closed it for want of its end message and this late message shows it was only held up. It
+            # opens again and leaves the owner's list until its end message or another quiet spell closes it
+            conn.execute(
+                "UPDATE practice_sessions SET ended_at = NULL, end_reason = NULL WHERE id = %s", (row["id"],)
+            )
         return row
 
     def _notes(self, conn: psycopg.Connection[Row], device_id: str, m: NotesMessage) -> None:
@@ -210,7 +274,7 @@ class IngestHandler:
             raise _Reject(Outcome.rejected, "the account has stored as many note events as it may")
         insert_events(conn, row["id"], row["started_at"], m.events, row["event_count"])
         conn.execute(
-            "UPDATE practice_sessions SET event_count = event_count + %s WHERE id = %s",
+            "UPDATE practice_sessions SET event_count = event_count + %s, last_message_at = now() WHERE id = %s",
             (len(m.events), row["id"]),
         )
 
@@ -220,12 +284,14 @@ class IngestHandler:
         row = self._open(conn, device_id, m)
         if row["event_count"] + len(m.events) > MAX_SESSION_EVENTS:
             raise _Reject(Outcome.rejected, "the session is over its event limit")
+        if m.events and stored_events(conn, device_id) + len(m.events) > MAX_EVENTS_PER_ACCOUNT:
+            raise _Reject(Outcome.rejected, "the account has stored as many note events as it may")
         insert_events(conn, row["id"], row["started_at"], m.events, row["event_count"])
         conn.execute(
-            "UPDATE practice_sessions SET mode = %s, song_id = %s WHERE id = %s",
+            "UPDATE practice_sessions SET mode = %s, song_id = %s, last_message_at = now() WHERE id = %s",
             (m.mode, m.song_id, row["id"]),
         )
-        finalise_session(conn, row["id"], row["started_at"])
+        finalise_session(conn, row["id"], row["started_at"], "message")
         self._store.run_finish_hooks(conn, row["id"])
 
     @staticmethod
@@ -233,5 +299,6 @@ class IngestHandler:
         conn.execute(
             "UPDATE devices SET firmware = %s, profile_id = %s, active_inputs = %s, dropped_events = %s,"
             " status_at = now() WHERE id = %s",
-            (m.firmware, m.profile_id, list(m.inputs), m.dropped_events, device_id),
+            # a hub names each input once, so a repeat in the list is dropped and the order kept
+            (m.firmware, m.profile_id, list(dict.fromkeys(m.inputs)), m.dropped_events, device_id),
         )

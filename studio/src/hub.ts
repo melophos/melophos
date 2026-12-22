@@ -17,7 +17,7 @@ export function hubNotices(status: HubStatus | null): HubNotice[] {
   if (status.encrypted === false) {
     out.push({
       headline: "This hub is in development mode: its connection is not encrypted.",
-      detail: "Anyone on your network could read what it sends. The hub shows this as a dim white glow along the whole bar for 2 seconds every 30 seconds. Use it only while building and switch it off before you rely on it.",
+      detail: "Anyone on your network could read what it sends. The hub shows this as a dim white glow on ten keys spread evenly along the bar, never the whole bar, for 2 seconds in every 30 seconds. Use it only while building and switch it off before you rely on it.",
       problem: true,
     });
   }

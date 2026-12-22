@@ -63,6 +63,103 @@ CertCheck checkChain(const CertValidity *chain, size_t count, int64_t now) {
     return CertCheck::Ok;
 }
 
+CertCheck checkPresented(const CertValidity *peer, size_t peerCount, const CertValidity *authority, size_t authorityCount,
+                         int64_t now) {
+    if (peer == nullptr || peerCount == 0) {
+        return CertCheck::NoPeer;
+    }
+    if (authority == nullptr || authorityCount == 0) {
+        return CertCheck::NoAuthority;
+    }
+    CertCheck c = checkChain(peer, peerCount, now);
+    if (c != CertCheck::Ok) {
+        return c;
+    }
+    return checkChain(authority, authorityCount, now);
+}
+
+bool BoundedBody::add(const uint8_t *data, size_t length) {
+    if (overflowed_ || cap_ == 0 || (length > 0 && data == nullptr)) {
+        overflowed_ = true;
+        return false;
+    }
+    if (length > cap_ - 1 - length_) {
+        overflowed_ = true;
+        return false;
+    }
+    for (size_t i = 0; i < length; i++) {
+        buf_[length_ + i] = (char)data[i];
+    }
+    length_ += length;
+    buf_[length_] = '\0';
+    return true;
+}
+
+BodyRead readReplyBody(BodySource &source, const Clock &clock, BoundedBody &body, int status, long long announced, bool chunked) {
+    if ((status >= 100 && status < 200) || status == 204 || status == 304 || announced == 0) {
+        return BodyRead::Ok;  // no body: nothing to wait for
+    }
+    if (chunked) {
+        return BodyRead::Chunked;
+    }
+    if (!body.announcedFits(announced)) {
+        return BodyRead::TooLarge;  // refused before a byte is read
+    }
+    const uint32_t started = clock.nowMs();
+    uint32_t lastByte = started;
+    unsigned long long got = 0;
+    uint8_t chunk[64];
+    for (;;) {
+        size_t n = source.ready();
+        if (n > 0) {
+            if (n > sizeof chunk) {
+                n = sizeof chunk;
+            }
+            if (announced > 0 && n > (unsigned long long)announced - got) {
+                n = (size_t)((unsigned long long)announced - got);  // never past the announced end
+            }
+            size_t r = source.read(chunk, n);
+            if (r > 0) {
+                if (!body.add(chunk, r)) {
+                    return BodyRead::TooLarge;
+                }
+                got += r;
+                lastByte = clock.nowMs();
+                if (announced > 0 && got == (unsigned long long)announced) {
+                    return BodyRead::Ok;
+                }
+            }
+        } else if (!source.open()) {
+            return announced > 0 ? BodyRead::Cut : BodyRead::Ok;
+        } else {
+            if ((uint32_t)(clock.nowMs() - lastByte) >= kBodyIdleMs) {
+                return BodyRead::Stalled;
+            }
+            source.pause();
+        }
+        if ((uint32_t)(clock.nowMs() - started) >= kBodyTotalMs) {
+            return BodyRead::TooSlow;
+        }
+    }
+}
+
+const char *bodyReadText(BodyRead r) {
+    switch (r) {
+        case BodyRead::Ok:
+            return "ok";
+        case BodyRead::TooLarge:
+            return "the server's reply was larger than the hub accepts";
+        case BodyRead::Stalled:
+            return "the server stopped sending its reply";
+        case BodyRead::TooSlow:
+            return "the server's reply took too long";
+        case BodyRead::Cut:
+            return "the server's reply was cut short";
+        default:
+            return "the server's reply came in chunks, which the hub does not read";
+    }
+}
+
 const char *certCheckText(CertCheck c) {
     switch (c) {
         case CertCheck::Ok:
@@ -73,6 +170,10 @@ const char *certCheckText(CertCheck c) {
             return "the broker's certificate is not valid yet";
         case CertCheck::Expired:
             return "the broker's certificate has expired";
+        case CertCheck::NoPeer:
+            return "the server presented no certificate that can be dated, so the connection is refused";
+        case CertCheck::NoAuthority:
+            return "the stored certificate authority could not be read, so the connection is refused";
         default:
             return "the broker's certificate dates are malformed";
     }

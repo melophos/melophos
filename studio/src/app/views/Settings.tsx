@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Synth } from "../../audio";
 import { availability, sentenceFor, speak, voices } from "../../speech";
 import { noteLabel, spokenName } from "../../notes";
-import { MAX_IMPORT_BYTES, exportJson, parseExport, persistenceStatus, requestPersistence, wipeEverything } from "../store";
+import { MAX_IMPORT_BYTES, exportJson, importSentence, parseExport, persistenceStatus, requestPersistence, unreadableSentence, wipeEverything } from "../store";
 import { checkBase, readServerSessions } from "../api-source";
 import { accountUsage, check, deleteAccount, signIn, signOutEverywhere, usageSentence } from "../server";
 import { forgetServer, setToken, useLink } from "../serverLink";
@@ -10,6 +10,7 @@ import { forgetSettings, resetSettings, updateSettings, useSettings } from "../s
 import { forgetLibrary, readBests, useSessions } from "../runtime";
 import { Confirm, Icon, Link, Range, Segmented, Toggle } from "../ui";
 import { serverStore } from "./serverStore";
+import { SpotifyPanel } from "./SpotifyPanel";
 
 const synth = new Synth();
 
@@ -169,6 +170,9 @@ function Data(): ReactNode {
   const fileInput = useRef<HTMLInputElement>(null);
   const [persisted, setPersisted] = useState<boolean | null>(null);
   const [message, setMessage] = useState("");
+  // saved records that could not be read are kept, so they are counted wherever the sessions held are
+  const unreadable = store?.unreadable ?? 0;
+  const kept = unreadable > 0 ? ` ${unreadableSentence(unreadable)}` : "";
 
   useEffect(() => {
     void persistenceStatus().then(setPersisted);
@@ -181,7 +185,7 @@ function Data(): ReactNode {
     link.download = "melophos-studio-export.json";
     link.click();
     URL.revokeObjectURL(link.href);
-    setMessage(`Exported ${records.length} ${records.length === 1 ? "session" : "sessions"}.`);
+    setMessage(`Exported ${records.length} ${records.length === 1 ? "session" : "sessions"}.${unreadable > 0 ? ` ${unreadableSentence(unreadable)} ${unreadable === 1 ? "It is" : "They are"} not in the file.` : ""}`);
   };
 
   const importFile = async (file: File | undefined): Promise<void> => {
@@ -203,7 +207,7 @@ function Data(): ReactNode {
       return;
     }
     reload();
-    setMessage(`Imported ${parsed.sessions.length} ${parsed.sessions.length === 1 ? "session" : "sessions"}.${parsed.skipped ? ` ${parsed.skipped} could not be read and were skipped.` : ""}`);
+    setMessage(importSentence(parsed));
   };
 
   const wipe = async (): Promise<void> => {
@@ -224,7 +228,7 @@ function Data(): ReactNode {
       <div className="panel">
         <h2>Where your data is</h2>
         <p>
-          Your practice record and settings are kept in this browser only. Nothing is sent anywhere. You hold {records.length} {records.length === 1 ? "session" : "sessions"}.
+          Your practice record and settings are kept in this browser only. Nothing is sent anywhere. You hold {records.length} {records.length === 1 ? "session" : "sessions"}.{kept}
         </p>
         <p data-testid="persistence">
           {!durable ? "This browser blocked storage, so the record lasts until you close this tab. Export it to keep it." : persisted === true ? "The browser has promised to keep this data." : persisted === false ? "The browser may clear this data when space is short. Ask it to keep the data or export a copy." : "This browser cannot say whether it will keep the data. Export a copy now and then."}
@@ -255,7 +259,7 @@ function Data(): ReactNode {
           trigger="Delete everything"
           confirm="Yes, delete everything"
           testId="delete-everything"
-          what={`This deletes ${records.length} ${records.length === 1 ? "session" : "sessions"}, every imported piece, every setting, your calibration and the saved copy of the app from this browser. Export first if you want a copy.`}
+          what={`This deletes ${records.length} ${records.length === 1 ? "session" : "sessions"}, every imported piece, every setting, your calibration and the saved copy of the app from this browser.${kept ? `${kept} ${unreadable === 1 ? "It is" : "They are"} deleted too.` : ""} Export first if you want a copy.`}
           onConfirm={() => wipe()}
         />
       </div>
@@ -373,11 +377,11 @@ function ServerSettings(): ReactNode {
             <>
               <label className="stack-label">
                 <span className="field-label">Email</span>
-                <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="off" />
+                <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="username" />
               </label>
               <label className="stack-label">
                 <span className="field-label">Password</span>
-                <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="off" />
+                <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" />
               </label>
               <button type="button" onClick={() => void login()} disabled={!email || !password}>
                 Sign in
@@ -405,6 +409,7 @@ function ServerSettings(): ReactNode {
           </button>
         </div>
       ) : null}
+      <SpotifyPanel />
       {link ? (
         <section className="panel" data-kind="danger" aria-labelledby="server-delete" id="delete" data-testid="server-delete">
           <h2 id="server-delete">Delete your data on the server</h2>

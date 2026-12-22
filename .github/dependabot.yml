@@ -14,7 +14,7 @@ updates:
         patterns: ["*"]
 
   - package-ecosystem: pip
-    directories: [/server, /client, /discord, /core/python]
+    directories: [/server, /client, /discord, /core/python, /firmware/tools, /.github/audit, /.github/tests]
     schedule:
       interval: monthly
       time: "18:00"
@@ -63,6 +63,32 @@ updates:
       prefix: chore
     groups:
       discord-worker-minor-patch:
+        update-types: [minor, patch]
+
+  - package-ecosystem: npm
+    directory: /firmware/installer/e2e
+    schedule:
+      interval: monthly
+      time: "18:00"
+      timezone: Europe/London
+    labels: [dependencies, firmware]
+    commit-message:
+      prefix: chore
+    groups:
+      installer-e2e-minor-patch:
+        update-types: [minor, patch]
+
+  - package-ecosystem: npm
+    directory: /core/wasm/package
+    schedule:
+      interval: monthly
+      time: "18:00"
+      timezone: Europe/London
+    labels: [dependencies, core]
+    commit-message:
+      prefix: chore
+    groups:
+      core-wasm-minor-patch:
         update-types: [minor, patch]
 
   - package-ecosystem: cargo
@@ -120,8 +146,10 @@ updates:
           - minor
           - patch
 
+  # the deployed stack and the stack the server tests run against share one group, so for minor and patch updates
+  # the test database moves with the deployed one. A major update still comes as one pull request per folder
   - package-ecosystem: docker-compose
-    directory: /server/deploy
+    directories: [/server/deploy, /server/tests/infra]
     schedule:
       interval: monthly
       time: "18:00"

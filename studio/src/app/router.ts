@@ -61,3 +61,10 @@ export function intParam(query: URLSearchParams, key: string, min: number, max: 
   const n = Number(raw);
   return n >= min && n <= max ? n : null;
 }
+
+// the address to share for a room: this page with the room and its join token in the hash, as #/room/<room id>/<join
+// token>. what follows the # is never sent to any server in a request or a Referer header, so the token that opens the
+// room stays between the two browsers and any static host serves the page
+export function roomLink(id: string, joinToken: string, at: Pick<Location, "origin" | "pathname"> = location): string {
+  return `${at.origin}${at.pathname}${hrefFor(["room", id, joinToken])}`;
+}

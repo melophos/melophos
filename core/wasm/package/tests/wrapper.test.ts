@@ -11,6 +11,7 @@ import {
   ScoringError,
   follow,
   scorePassage,
+  type Jump,
   type Note,
 } from "../src/index.ts";
 import { corpus, loadModule } from "./load.ts";
@@ -63,6 +64,8 @@ test("a configuration out of range is refused with the name of the field", () =>
   assert.throws(() => follow([], [], { band: 2 }), /band/);
   assert.throws(() => follow([], [], { relocateAfter: 9 }), /relocateAfter/);
   assert.throws(() => follow([], [], { pauseMs: 10 }), /pauseMs/);
+  assert.throws(() => follow([], [], { pauseMs: 60_001 }), /pauseMs/);
+  assert.equal(follow([], [], { pauseMs: 60_000 }).summary.accuracy, 1);
   assert.throws(() => follow([], [], { windowMs: 10_001 }), /windowMs/);
 });
 
@@ -211,6 +214,71 @@ test("a stated jump is followed live and in a batch", () => {
   } finally {
     session.free();
   }
+});
+
+test("a hole in the jumps is refused, not read as a jump to the start", () => {
+  const names = (index: number) => (e: unknown): boolean => refused(e) && new RegExp(`jumps\\[${String(index)}\\] must be`).test(String(e));
+  const sparse: Jump[] = [];
+  sparse[1] = { beforePress: 1, toMs: 0 };
+  assert.throws(() => follow(tune, tune, undefined, { jumps: sparse }), names(0));
+  assert.throws(() => follow(tune, tune, undefined, { jumps: new Array<Jump>(1) }), names(0));
+  assert.throws(() => follow(tune, tune, undefined, { jumps: [null as unknown as Jump] }), names(0));
+  const late: Jump[] = [{ beforePress: 1, toMs: 0 }];
+  late[2] = { beforePress: 3, toMs: 0 };
+  assert.throws(() => follow(tune, tune, undefined, { jumps: late }), names(1));
+});
+
+test("more jumps than a session can hold are refused before anything is allocated", () => {
+  const over = (length: number) => (e: unknown): boolean =>
+    refused(e) && String(e).includes(`jumps has ${String(length)} jumps, the limit is ${String(MAX_PLAYED)}`);
+  const many: Jump[] = [];
+  many.length = MAX_PLAYED + 1;
+  assert.throws(() => follow(tune, tune, undefined, { jumps: many }), over(MAX_PLAYED + 1));
+  // the longest array there is: allocating for it first would fail or take minutes
+  const vast: Jump[] = [];
+  vast.length = 2 ** 32 - 1;
+  assert.throws(() => follow(tune, tune, undefined, { jumps: vast }), over(2 ** 32 - 1));
+  // as many jumps as a session holds passes the length check and is read item by item
+  const full: Jump[] = [];
+  full.length = MAX_PLAYED;
+  assert.throws(() => follow(tune, tune, undefined, { jumps: full }), (e: unknown) => refused(e) && /jumps\[0\] must be/.test(String(e)));
+});
+
+test("a list is read at the length it first gives, so a length that grows cannot pass the limit", () => {
+  // a caller's Proxy may answer each read of its length differently
+  const shifting = <T extends object>(items: T[], later: number): T[] => {
+    let reads = 0;
+    return new Proxy(items, {
+      get(target, key, receiver): unknown {
+        if (key !== "length") return Reflect.get(target, key, receiver) as unknown;
+        reads += 1;
+        return reads === 1 ? target.length : later;
+      },
+    });
+  };
+  const jumps: Jump[] = [{ beforePress: 1, toMs: 0 }];
+  assert.deepEqual(follow(tune, tune, undefined, { jumps: shifting(jumps, 2 ** 32 - 1) }), follow(tune, tune, undefined, { jumps }));
+  assert.deepEqual(follow(shifting([...tune], 2 ** 32 - 1), tune), follow(tune, tune));
+  assert.deepEqual(scorePassage(tune, shifting([...tune], 2 ** 32 - 1)), scorePassage(tune, tune));
+});
+
+test("an item or a length whose getter throws is named, as a field's is", () => {
+  const says = (name: string) => (e: unknown): boolean => refused(e) && String(e).includes(`${name} could not be read: no`);
+  const hostile = <T>(items: T[]): T[] => {
+    const list = [...items];
+    Object.defineProperty(list, 0, { get(): never { throw new Error("no"); } });
+    return list;
+  };
+  assert.throws(() => follow(tune, tune, undefined, { jumps: hostile<Jump>([{ beforePress: 1, toMs: 0 }]) }), says("jumps[0]"));
+  assert.throws(() => follow(hostile(tune), tune), says("expected[0]"));
+  assert.throws(() => follow(tune, hostile(tune)), says("played[0]"));
+  const lengthless = new Proxy<Jump[]>([], {
+    get(target, key, receiver): unknown {
+      if (key === "length") throw new Error("no");
+      return Reflect.get(target, key, receiver) as unknown;
+    },
+  });
+  assert.throws(() => follow(tune, tune, undefined, { jumps: lengthless }), says("jumps.length"));
 });
 
 test("a press that cannot be placed is unsure and counts neither way", () => {

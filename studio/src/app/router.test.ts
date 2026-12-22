@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { hrefFor, intParam, parseHash } from "./router";
+import { hrefFor, intParam, parseHash, roomLink } from "./router";
 
 describe("router", () => {
   it("reads a path and its query", () => {
@@ -29,5 +29,16 @@ describe("router", () => {
 
   it("survives a broken escape", () => {
     expect(parseHash("#/a/%E0%A4%A").parts).toEqual(["a", "%E0%A4%A"]);
+  });
+});
+
+describe("room links", () => {
+  it("puts the room and its join token in the hash of this page and reads back as the room route", () => {
+    const token = `mpr_${"b".repeat(43)}`;
+    const link = roomLink("AAAAAAAAAAAAAAAAAAAAAA", token, { origin: "https://app.example", pathname: "/" });
+    expect(link).toBe(`https://app.example/#/room/AAAAAAAAAAAAAAAAAAAAAA/${token}`);
+    // the token is only in the part a browser never sends
+    expect(new URL(link).pathname + new URL(link).search).toBe("/");
+    expect(parseHash(new URL(link).hash).parts).toEqual(["room", "AAAAAAAAAAAAAAAAAAAAAA", token]);
   });
 });

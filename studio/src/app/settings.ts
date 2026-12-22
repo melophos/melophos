@@ -39,6 +39,8 @@ export interface Settings {
   serverUrl: string;
   // the one MIDI input to listen to or empty for all of them
   midiInput: string;
+  // the one MIDI output that receives guide notes or empty for none
+  midiOutput: string;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -66,6 +68,7 @@ export const DEFAULT_SETTINGS: Settings = {
   beatIndicator: true,
   serverUrl: "",
   midiInput: "",
+  midiOutput: "",
 };
 
 const KEY = "melophos.settings";
@@ -100,8 +103,8 @@ export function sanitise(raw: unknown): Settings {
       if (typeof value === "boolean") target[key] = value;
     } else if (key === "volume") {
       if (typeof value === "number" && value >= 0 && value <= 1) out.volume = value;
-    } else if (key === "midiInput") {
-      if (typeof value === "string" && value.length <= 120) out.midiInput = value;
+    } else if (key === "midiInput" || key === "midiOutput") {
+      if (typeof value === "string" && value.length <= 120) out[key] = value;
     } else if (key === "serverUrl") {
       if (typeof value === "string") {
         const ok = value === "" ? null : checkBase(value);
@@ -167,15 +170,14 @@ export function applySettings(s: Settings, root: HTMLElement = document.document
   else delete root.dataset["motion"];
 }
 
+// a view is told each time the settings change. the hook and the tests subscribe the same way
+export function subscribeSettings(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+}
+
 export function useSettings(): Settings {
-  return useSyncExternalStore(
-    (l) => {
-      listeners.add(l);
-      return () => listeners.delete(l);
-    },
-    getSettings,
-    getSettings,
-  );
+  return useSyncExternalStore(subscribeSettings, getSettings, getSettings);
 }
 
 // true when the device asks for less motion or the player does

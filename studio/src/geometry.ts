@@ -1,7 +1,7 @@
 // where each key sits, in white key widths from the left edge of the lowest key. one function feeds the on-screen
-// keyboard, the lane and the firmware parity test, so a falling note always lands on the key it names.
-// the formulas are the firmware's own (firmware/lib/keymap/keymap.cpp): a black key is centred on the line between its
-// two white neighbours.
+// keyboard and the lane, so a falling note always lands on the key it names. a key's centre is the hub's own
+// (keyCentreMm in firmware/lib/keymap/keymap.cpp): a black key is centred on the line between its two white neighbours
+// and a black lowest key starts half a white key back. the LEDs a profile needs are counted in hub-reader.ts.
 import { isBlackKey } from "./notes";
 
 const WHITE_BEFORE = [0, 1, 1, 2, 2, 3, 4, 4, 5, 5, 6, 6] as const;
@@ -41,41 +41,9 @@ export function whiteKeyCount(lowest: number, highest: number): number {
   return count;
 }
 
-// the width of the range in white key widths. a black key at the very end hangs half a white key over the edge
+// the width of the range as drawn, in white key widths: a black key at the very end is drawn whole, so it reaches past
+// the last white key. the hub's LED strip stops at that key's centre line instead (hubLedCount in hub-reader.ts)
 export function rangeWidth(lowest: number, highest: number): number {
   const last = keyBox(highest, lowest);
   return Math.max(whiteKeyCount(lowest, highest), last.x + last.width);
-}
-
-// the profile's own measures: the centre of a key in millimetres, as the firmware computes it
-export interface KeyboardGeometry {
-  lowest: number;
-  highest: number;
-  whiteKeyMm: number;
-  layout: "per-key" | "strip";
-  densityPerM?: number;
-  offset: number;
-  reversed: boolean;
-}
-
-export const keyCentreMm = (g: KeyboardGeometry, note: number): number => keyBox(note, g.lowest).centre * g.whiteKeyMm;
-
-export function ledCount(g: KeyboardGeometry): number {
-  if (g.layout === "per-key") return g.highest - g.lowest + 1 + g.offset;
-  const widthMm = rangeWidth(g.lowest, g.highest) * g.whiteKeyMm;
-  const pitchMm = 1000 / (g.densityPerM ?? 144);
-  return Math.ceil(widthMm / pitchMm) + g.offset;
-}
-
-export function ledIndexForNote(g: KeyboardGeometry, note: number): number {
-  if (note < g.lowest || note > g.highest) return -1;
-  let index: number;
-  if (g.layout === "per-key") {
-    index = note - g.lowest + g.offset;
-  } else {
-    const pitchMm = 1000 / (g.densityPerM ?? 144);
-    index = Math.floor(keyCentreMm(g, note) / pitchMm) + g.offset;
-  }
-  if (g.reversed) index = ledCount(g) - 1 - (index - g.offset) + g.offset;
-  return index;
 }

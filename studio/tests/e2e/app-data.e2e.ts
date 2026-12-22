@@ -1,6 +1,7 @@
 // what the browser really keeps and really deletes. an old-shaped record must not hide the rest, Delete everything must
 // delete everything and say so only after looking and an import must be all or nothing
 import { expect, test, type Page } from "@playwright/test";
+import { readFileSync } from "node:fs";
 
 async function open(page: Page, hash: string): Promise<void> {
   await page.goto(`/#${hash}`);
@@ -101,4 +102,46 @@ test("a failed import changes nothing", async ({ page }) => {
   await expect(page.getByTestId("data-message")).toContainText("nothing was changed");
   await page.reload();
   await expect(page.getByText("You hold 2 sessions")).toBeVisible();
+});
+
+test("a saved record that cannot be read is kept, counted on Progress and named on export", async ({ page }) => {
+  await open(page, "/settings/data");
+  await seed(page, [good("a", "2026-11-01T10:00:00Z"), { ...good("too-fast", "2026-11-02T10:00:00Z"), speedPct: 99_999 }]);
+  await page.reload();
+  await expect(sessionsHeld(page)).toHaveText("Your practice record and settings are kept in this browser only. Nothing is sent anywhere. You hold 1 session. 1 saved record could not be read and is kept but not shown.");
+  // delete everything takes the kept record too, so the warning names it
+  await page.getByTestId("delete-everything").click();
+  await expect(page.getByRole("dialog")).toContainText("This deletes 1 session, every imported piece, every setting, your calibration and the saved copy of the app from this browser. 1 saved record could not be read and is kept but not shown. It is deleted too.");
+  await page.getByRole("button", { name: "Cancel" }).click();
+  const [download] = await Promise.all([page.waitForEvent("download"), page.getByRole("button", { name: "Export every session" }).click()]);
+  await expect(page.getByTestId("data-message")).toHaveText("Exported 1 session. 1 saved record could not be read and is kept but not shown. It is not in the file.");
+  const exported = JSON.parse(readFileSync((await download.path())!, "utf8")) as { sessions: { id: string }[] };
+  expect(exported.sessions.map((s) => s.id)).toEqual(["a"]);
+  await open(page, "/progress");
+  await expect(page.getByTestId("unreadable")).toHaveText("1 saved record could not be read and is kept but not shown.");
+  await open(page, "/progress/twinkle");
+  await expect(page.getByTestId("unreadable")).toHaveText("1 saved record could not be read and is kept but not shown.");
+  // reading it deleted nothing: both records are still in the browser
+  const ids = await page.evaluate(
+    () =>
+      new Promise<string[]>((resolve, reject) => {
+        const open = indexedDB.open("melophos");
+        open.onsuccess = () => {
+          const keys = open.result.transaction("sessions").objectStore("sessions").getAllKeys();
+          keys.onsuccess = () => {
+            open.result.close();
+            resolve((keys.result as string[]).sort());
+          };
+          keys.onerror = () => reject(keys.error);
+        };
+      }),
+  );
+  expect(ids).toEqual(["a", "too-fast"]);
+});
+
+test("an import names the records it skipped and why and counts the personal bests it skipped", async ({ page }) => {
+  await open(page, "/settings/data");
+  const sessions = [good("a", "2026-11-01T10:00:00Z"), { ...good("b", "2026-11-02T10:00:00Z"), mode: "free" }];
+  await page.locator("input[type=file]").setInputFiles({ name: "x.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify({ format: "melophos-studio-export", version: 1, sessions, bests: [{ id: "x" }] })) });
+  await expect(page.getByTestId("data-message")).toHaveText("Imported 1 session. 1 could not be read and was skipped. Record 2 (b): its mode is not Melody, Rhythm or Listen. 1 personal best could not be read and was skipped.");
 });

@@ -1,0 +1,3 @@
+# what the workflow tests in this folder need. ci.yml installs it in its workflow tests job
+pytest==9.2.0
+pyyaml==6.0.3

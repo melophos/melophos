@@ -62,13 +62,14 @@ def scratch_database(prefix: str = "melophos_test_") -> Iterator[str]:
 
 
 @pytest.fixture(autouse=True)
-def clean_tables(database_url: str, request: pytest.FixtureRequest) -> None:
+def clean_tables(request: pytest.FixtureRequest) -> None:
+    # the marker is read before the database is asked for, so a module that needs none never sets one up
     if "no_clean" in request.keywords:
         return
-    with psycopg.connect(database_url, autocommit=True) as conn:
+    with psycopg.connect(request.getfixturevalue("database_url"), autocommit=True) as conn:
         conn.execute(
             "TRUNCATE users, devices, instruments, songs, practice_sessions, note_events, recordings,"
-            " integration_accounts, rate_events, pairing_codes, auth_sessions, webhook_endpoints, songs CASCADE"
+            " integration_accounts, rate_events, pairing_codes, auth_sessions, webhook_endpoints, object_deletions CASCADE"
         )
 
 
@@ -87,6 +88,8 @@ def settings(database_url: str) -> Settings:
         allow_stand_in_scorer=True,
         allow_privileged_database=True,
         mqtt_host="",
+        # pinned so a test of the default does not depend on API_DOCS in the shell that runs it
+        api_docs=True,
     )
 
 

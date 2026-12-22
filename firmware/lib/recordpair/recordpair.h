@@ -45,23 +45,36 @@ class AppendLog {
     // false when nothing valid has been written
     bool last(uint32_t &value);
     bool append(uint32_t value);
-    // a sector with valid records behind a header that does not check out: a bit was lost in the header of
-    // the newest sector, so the log would hand back an older value and boots would be handed out again. A
-    // header torn by a power cut has no records behind it and is not damage. A damaged log refuses to
+    // a sector with a valid record above the value the log reads, behind a header that does not check out: a bit
+    // was lost in the header of the newest sector, so the log would hand back an older value and boots would be
+    // handed out again. A header torn by a power cut has no records behind it and a bad header over records
+    // all below the value read (an older sector) hides nothing, so neither is damage. A damaged log refuses to
     // answer or to write
     bool damaged() const;
+    // the highest value of any record that checks out in either sector, whatever its header says, plus one for
+    // every record after it that is not blank and does not check out (counter mode). 0 when there is none
+    uint32_t salvage() const;
+    // starts the log again holding value (empty when value is 0). The sector without damage (or, with none, the
+    // one without the newest value) is erased and written first and the other is erased last, so a cut part way
+    // leaves the damage (still lost, so the restart is tried again), the old value or the new one, never an older
+    // value that reads as current. False when a step failed: what the flash then reads is what counts
+    bool restart(uint32_t value);
 
    private:
     Flash &flash_;
     uint32_t sector_[2];
     uint32_t magic_;
     bool counter_;
+    bool sectorDamaged(int which, bool have, uint32_t current) const;
     bool header(int which, uint32_t &epoch) const;
     size_t slots() const { return flash_.sectorSize() / 8; }
     bool readSlot(int which, size_t slot, uint32_t &value, bool &isFree) const;
     // the sector holding the newest data, its epoch and the last value in it. -1 when none
     int newest(uint32_t &epoch, uint32_t &value, size_t &firstFree) const;
 };
+
+// the highest boot a device the server has never heard from may start at (MAX_FIRST_BOOT in server/app/ingest.py)
+const uint32_t kNewDeviceBootLimit = 1000000;
 
 // A counter that only goes up, over an AppendLog. next() stores the increment before returning it,
 // so a number is never handed out twice across power cuts.
@@ -75,6 +88,12 @@ class DurableCounter {
     uint32_t next();
     // sets the value if it is higher (the update version floor)
     bool raiseTo(uint32_t v);
+    // for a hub the server remembers nothing of (no identity or a rotated secret: last_boot null), about to start
+    // as a new device: a damaged counter or one whose next boot is past the new device limit of 1 000 000 starts
+    // again from the highest number it can still read (0 when that is at or past the limit). The server keeps
+    // (boot, seq) per device and a new device starts with nothing remembered, so no number can be replayed under
+    // an identity the server knows. True when the counter is usable after
+    bool restartForNewDevice();
 
    private:
     AppendLog log_;

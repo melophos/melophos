@@ -7,11 +7,11 @@ Melody, Rhythm and Listen, with lights that never depend on colour alone. Status
 | Mode | What it does |
 | --- | --- |
 | Melody | Lights the next note and waits for it for as long as it takes. A chord can be played in any order |
-| Rhythm | Holds a tempo from 30 to 240 beats a minute after a count-in of up to 8 beats. Each note must land inside a window of 50 to 500 ms. It scores hits, early, late, missed and wrong |
+| Rhythm | Holds a tempo from 30 to 240 beats a minute after a count-in of up to 8 beats. Each note must land inside a window of 50 to 500 ms. It scores hits, early, late, missed and wrong. A note played during the count-in lights as played and is not scored, unless the first step's window is already open. That window can open before the count-in ends, for example when the first step is on the first beat. A note inside it is scored as at any later step: a note of the first step is early, a hit or late and any note that answers no open step is wrong. Once the count-in ends such a note is wrong even before the first step's window opens |
 | Listen | Plays the guide by itself so the player watches and listens. Notes the player adds are echoed and never scored |
 | Off | Free play: only the keys pressed light |
 
-A lesson is up to 512 steps of up to 4 notes each. A lesson from outside is checked before use: note range, step count, time order.
+A lesson is up to 512 steps of up to 4 notes each. A lesson from outside is checked before use: note range, step count, time order. A step that holds the same note twice is refused too, whatever built the lesson, with the rule the serial loader prints: `a step holds 1 to 4 different notes from 0 to 127`.
 
 ## What each light means
 
@@ -21,13 +21,13 @@ Every meaning has a colour and at least one other signal. The other signals are 
 | --- | --- | --- | --- | --- |
 | Guide, right hand and the next note | Amber (255, 150, 0) | 100 percent | Steady | The light goes out when the note is played |
 | Guide, left hand | Blue (0, 110, 255) | 70 percent | Steady | The light goes out when the note is played |
-| Played, in free play and Listen | Amber (255, 150, 0) | 55 percent | Steady while held | At key release |
+| Played, in free play, Listen and the Rhythm count-in | Amber (255, 150, 0) | 55 percent | Steady while held | At key release |
 | Upcoming | The hand's colour | 20 to 40 percent | 1 Hz pulse or steady at 30 percent with reduced motion | When it becomes the guide |
 | Wrong | Rose-magenta (255, 0, 160) | 100 percent | Two flashes at 2 Hz or steady for 800 ms with reduced motion | By itself after 750 or 800 ms |
 
 These are the Studio's light language (`studio/src/styles/lights.json`). Pure red is not used for a wrong note because it falls close to amber under the commonest colour vision difference. A right note puts its light out and nothing replaces it. A lesson marks the left-hand notes of a step with `leftMask`. On the bar the hand is told by colour and by brightness (the left hand is dimmer). The letter R or L belongs to the Studio's screen. Someone who cannot see colour and looks only at the bar can tell the hands apart by brightness but not by shape, which an LED cannot have.
 
-Position is a signal as well. A wrong light is on the key that was pressed and never on the guide key. In Rhythm mode the approach is a dot that starts up to three keys below the target and hops once every 500 ms, so a player can see the beat arrive. With reduced motion the dot is replaced by the steady upcoming light.
+Position is a signal as well. A wrong light is on the key that was pressed and never on the guide key. In Rhythm mode the approach is a dot that starts up to three LEDs below the target key and hops once every 500 ms, so a player can see the beat arrive. On a per-key bar that is three keys. On a strip it is three LEDs, about one white key at 144 LEDs per metre. On a reversed bar the dot is mirrored, so it still comes from the lower keys. A dot that would leave the bar (into the offset LEDs or past its end) shows on the target key instead. With reduced motion the dot is replaced by the steady upcoming light.
 
 A monochrome setting turns every role white. The test renders every role that way and checks that no two meanings give the same pattern over two seconds, in both motion settings.
 
@@ -81,7 +81,7 @@ Modelled on the host, not measured on a board. What the host test measures is on
 | Firmware logic | One pass, at most 32 events and 48 lights | Tested |
 | Strip output | 6 ms | Modelled |
 
-That adds to about 13 ms from a key press on the MIDI jack in the worst case (1 + 6 + 6), not the under 9 ms an earlier version of this page claimed and to more than 20 ms over Bluetooth. The 7 ms test figure is the firmware and strip part only. A burst of 255 queued events drains in at most 8 passes. A frame that has not changed is not sent to the strip.
+That adds to about 13 ms from a key press on the MIDI jack (1 + 6 + 6), not the under 9 ms an earlier version of this page claimed. Over Bluetooth it is about 27 ms at a 15 ms connection interval (15 + 6 + 6). Both are the worst case of the modelled steps, not counting the rest of the loop: `pollSerialCommands`, `ble.poll`, `console.poll`, `network.poll` and the other work in `loop()` also run between two passes and are not in the sum. `lib/practice/hub.h` gives the same figures. The 7 ms test figure is the firmware and strip part only. A burst of 255 queued events drains in at most 8 passes. A frame that has not changed is not sent to the strip.
 
 ## Power
 
@@ -99,7 +99,7 @@ The firmware cannot measure the converter's supply. It reads only the 5 V rail t
 
 ## Using it
 
-Until the Studio can send lessons the hub has one built-in scale for bring-up. On the serial port:
+Until the Studio can send lessons they are loaded over the serial port. With no lesson loaded the hub uses its built-in scale (C major up one octave, a beat apart).
 
 ```text
 practice melody
@@ -107,7 +107,22 @@ practice rhythm
 practice listen
 practice off
 practice calm on
+practice tempo 100
+practice window 150
+practice count-in 2
+lesson clear
+lesson add 0 48L,60
+lesson add 4 62
+lesson status
 ```
+
+`tempo` (30 to 240 beats a minute), `window` (50 to 500 ms) and `count-in` (0 to 8 beats) take whole numbers and apply from the next start. Anything else is refused with the range in the reply. The defaults are 80 beats a minute, 200 ms and 4 beats.
+
+`lesson add <tick> <notes>` adds one step. The tick counts sixteenth notes from the start (0 to 65535) and must be later than the step before. A tick outside that range, however many digits it has, is refused with the range in the reply. Leading zeros are allowed, so `00000012` is tick 12. A step holds 1 to 4 different notes from 0 to 127 separated by commas: the same note twice in one step is refused, since a key is pressed once per step. An `L` after a note marks it for the left hand. A lesson holds up to 512 steps. The lesson cannot change while a session runs, its count-in included: `practice off` first. `lesson clear` goes back to the built-in scale.
+
+Starting a mode while a lesson is still running stops that lesson and starts the new one at once. The hub says so on serial with `practice: the earlier lesson was stopped` and the stopped lesson's score is never said.
+
+When a lesson ends the hub says the score on serial, for example `practice: lesson finished: 6 on time, 1 early, 0 late, 1 missed, 2 wrong` in Rhythm or `practice: lesson finished: 8 notes right, 1 wrong` in Melody (`1 note right` for one). Listen is not scored. A session stopped with `practice off` reports nothing. A line on the serial port that holds a NUL byte is dropped whole and never run, as a line of 4200 characters or more is. The hub then says `serial: a line holding a NUL byte was dropped`. A NUL straight after a carriage return is part of the line ending telnet sends and is skipped, so commands ending in CR NUL all run. The commands are parsed in `lib/console` and tested on the host (`test_console`).
 
 ## Not tested
 

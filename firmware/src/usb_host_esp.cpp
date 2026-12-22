@@ -22,7 +22,7 @@ namespace {
 
 // everything the USB tasks tell the main loop travels through this queue, so
 // the state machine and the note bus each keep a single thread of control
-enum class Msg : uint8_t { Attached, Detached, Enumerated, Rejected, Data };
+enum class Msg : uint8_t { Attached, Detached, Opened, Data, Lost };
 struct Item {
     Msg type;
     uint8_t length;
@@ -36,6 +36,14 @@ usb_transfer_t *transfer = nullptr;
 uint8_t openAddress = 0;
 uint8_t inEndpoint = 0;
 uint8_t claimedInterface = 0xFF;
+// both are touched only on the client task, where the transfer callback also runs (from
+// usb_host_client_handle_events)
+bool inFlight = false;  // the transfer is queued on the IN endpoint and only its callback hands it back
+bool stopping = false;  // a teardown has begun, so the callback must not queue the transfer again
+bool gone = false;      // the library reported the open device gone (DEV_GONE)
+uint32_t releaseSince = 0;  // when the current teardown first had to wait, 0 when none is waiting
+bool releaseWarned = false;
+volatile bool vbusOn = false;  // set on the main task with the enable pin
 volatile bool wantOpen = false;
 volatile bool wantRelease = false;
 
@@ -54,89 +62,100 @@ void onTransfer(usb_transfer_t *t) {
         // a transfer holds whole 4 byte packets, at most 64 bytes of them
         post(Msg::Data, t->data_buffer, (size_t)t->actual_num_bytes);
     }
-    if (t->status == USB_TRANSFER_STATUS_NO_DEVICE || t->status == USB_TRANSFER_STATUS_CANCELED) {
-        return;  // the device is gone: do not resubmit
+    // a teardown, a flush or a device that has gone: the transfer has been handed back and stays idle
+    if (stopping || t->status == USB_TRANSFER_STATUS_NO_DEVICE || t->status == USB_TRANSFER_STATUS_CANCELED) {
+        inFlight = false;
+        return;
     }
-    usb_host_transfer_submit(t);
+    // a STALL or any other error leaves the pipe halted, so a resubmit would be refused: the stream is lost and
+    // the state machine handles it as an unplug instead of staying Ready with no notes
+    if (t->status != USB_TRANSFER_STATUS_COMPLETED) {
+        inFlight = false;
+        post(Msg::Lost);
+        return;
+    }
+    inFlight = usb_host_transfer_submit(t) == ESP_OK;
+    if (!inFlight) {
+        post(Msg::Lost);
+    }
 }
 
-void releaseDevice() {
-    if (device) {
-        if (inEndpoint) {
-            usb_host_endpoint_halt(device, inEndpoint);
-            usb_host_endpoint_flush(device, inEndpoint);
-        }
-        if (claimedInterface != 0xFF) {
-            usb_host_interface_release(client, device, claimedInterface);
-        }
-        usb_host_device_close(client, device);
+// ESP-IDF 4.4.7 refuses to release an interface while its endpoint still holds a transfer, refuses to close a
+// device with an interface claimed and frees a transfer without checking that it is idle. Its callback runs only
+// from usb_host_client_handle_events, so the teardown handles events until that callback has run, as the
+// library's own disconnect test client waits for every transfer callback before it releases and closes.
+// Most teardowns come with VBUS cut. The library halts and flushes the pipe of a device that leaves (usbh.c), so
+// the first 200 ms only handle events. A halt from here waits with no time-out in 4.4.7 and may never wake if
+// the channel errors as the device goes, so it is asked only of a device still powered and present.
+// Returns false and keeps whatever is left if a step did not finish, so the next pass tries again: freeing a
+// queued transfer would corrupt the heap
+bool releaseDevice() {
+    stopping = true;
+    for (int i = 0; i < 10 && inFlight; i++) {
+        usb_host_client_handle_events(client, pdMS_TO_TICKS(20));
     }
-    if (transfer) {
-        usb_host_transfer_free(transfer);
+    if (inFlight && device != nullptr && inEndpoint != 0 && vbusOn && !gone) {
+        usb_host_endpoint_halt(device, inEndpoint);
+        usb_host_endpoint_flush(device, inEndpoint);
+        for (int i = 0; i < 25 && inFlight; i++) {
+            usb_host_client_handle_events(client, pdMS_TO_TICKS(20));
+        }
+    }
+    if (inFlight) {
+        return false;
+    }
+    if (device != nullptr && claimedInterface != 0xFF) {
+        if (usb_host_interface_release(client, device, claimedInterface) != ESP_OK) {
+            return false;
+        }
+        claimedInterface = 0xFF;
+    }
+    if (device != nullptr) {
+        if (usb_host_device_close(client, device) != ESP_OK) {
+            return false;
+        }
+        device = nullptr;
+    }
+    if (transfer != nullptr) {
+        usb_host_transfer_free(transfer);  // idle now: its callback has run or it was never queued
         transfer = nullptr;
     }
-    device = nullptr;
     inEndpoint = 0;
-    claimedInterface = 0xFF;
+    return true;
 }
 
-// walks the configuration descriptor for a MIDI streaming interface (audio
-// class 1, subclass 3) and its bulk IN endpoint
-bool findMidiEndpoint(const usb_config_desc_t *config, uint8_t &interfaceNumber, uint8_t &endpoint, uint16_t &maxPacket) {
-    const uint8_t *p = reinterpret_cast<const uint8_t *>(config);
-    size_t total = config->wTotalLength;
-    size_t at = 0;
-    bool inMidi = false;
-    while (at + 2 <= total) {
-        uint8_t len = p[at];
-        uint8_t type = p[at + 1];
-        if (len < 2 || at + len > total) {
-            return false;  // a malformed descriptor ends the search
-        }
-        if (type == USB_B_DESCRIPTOR_TYPE_INTERFACE && len >= sizeof(usb_intf_desc_t)) {
-            const usb_intf_desc_t *i = reinterpret_cast<const usb_intf_desc_t *>(p + at);
-            inMidi = i->bInterfaceClass == 0x01 && i->bInterfaceSubClass == 0x03 && i->bAlternateSetting == 0;
-            if (inMidi) {
-                interfaceNumber = i->bInterfaceNumber;
-            }
-        } else if (type == USB_B_DESCRIPTOR_TYPE_ENDPOINT && inMidi && len >= sizeof(usb_ep_desc_t)) {
-            const usb_ep_desc_t *e = reinterpret_cast<const usb_ep_desc_t *>(p + at);
-            if ((e->bEndpointAddress & 0x80) && (e->bmAttributes & 0x03) == 0x02) {
-                endpoint = e->bEndpointAddress;
-                maxPacket = e->wMaxPacketSize;
-                return true;
-            }
-        }
-        at += len;
-    }
-    return false;
-}
-
-void openMidiDevice() {
+// opens the new device and starts reading its MIDI IN endpoint. The descriptor walk and what each outcome
+// means live in usbhost (scanMidiEndpoint, UsbOpen) and are tested on the host
+UsbOpen openMidiDevice() {
+    stopping = false;
+    inFlight = false;
+    gone = false;
     if (usb_host_device_open(client, openAddress, &device) != ESP_OK) {
-        post(Msg::Rejected);
-        return;
+        device = nullptr;
+        return UsbOpen::Failed;
     }
     const usb_config_desc_t *config = nullptr;
-    uint8_t interfaceNumber = 0;
-    uint16_t maxPacket = 0;
-    if (usb_host_get_active_config_descriptor(device, &config) != ESP_OK ||
-        !findMidiEndpoint(config, interfaceNumber, inEndpoint, maxPacket)) {
+    if (usb_host_get_active_config_descriptor(device, &config) != ESP_OK || config == nullptr) {
         releaseDevice();
-        post(Msg::Rejected);  // a device without a MIDI streaming interface
-        return;
+        return UsbOpen::Failed;
     }
-    if (usb_host_interface_claim(client, device, interfaceNumber, 0) != ESP_OK) {
+    UsbMidiEndpoint endpoint;
+    UsbOpen found = scanMidiEndpoint(reinterpret_cast<const uint8_t *>(config), config->wTotalLength, endpoint);
+    if (found != UsbOpen::Midi) {
         releaseDevice();
-        post(Msg::Rejected);
-        return;
+        return found;  // NotMidi: a device without a MIDI streaming interface. Failed: damaged descriptors
     }
-    claimedInterface = interfaceNumber;
-    size_t size = maxPacket > 64 ? 64 : (maxPacket < 4 ? 4 : maxPacket);
+    inEndpoint = endpoint.address;
+    if (usb_host_interface_claim(client, device, endpoint.interfaceNumber, 0) != ESP_OK) {
+        releaseDevice();
+        return UsbOpen::Failed;
+    }
+    claimedInterface = endpoint.interfaceNumber;
+    uint16_t maxPacket = endpoint.maxPacket;
+    size_t size = maxPacket;  // 8, 16, 32 or 64: the walk takes no other size, so no transfer divides by zero
     if (usb_host_transfer_alloc(size, 0, &transfer) != ESP_OK) {
         releaseDevice();
-        post(Msg::Rejected);
-        return;
+        return UsbOpen::Failed;
     }
     transfer->device_handle = device;
     transfer->bEndpointAddress = inEndpoint;
@@ -144,10 +163,10 @@ void openMidiDevice() {
     transfer->callback = onTransfer;
     if (usb_host_transfer_submit(transfer) != ESP_OK) {
         releaseDevice();
-        post(Msg::Rejected);
-        return;
+        return UsbOpen::Failed;
     }
-    post(Msg::Enumerated);
+    inFlight = true;
+    return UsbOpen::Midi;
 }
 
 void clientEvent(const usb_host_client_event_msg_t *msg, void *) {
@@ -155,6 +174,7 @@ void clientEvent(const usb_host_client_event_msg_t *msg, void *) {
         openAddress = msg->new_dev.address;
         post(Msg::Attached);
     } else if (msg->event == USB_HOST_CLIENT_EVENT_DEV_GONE) {
+        gone = true;
         wantRelease = true;
         post(Msg::Detached);
     }
@@ -172,18 +192,36 @@ void clientTask(void *) {
         usb_host_client_handle_events(client, pdMS_TO_TICKS(20));
         if (wantRelease) {
             wantRelease = false;
-            releaseDevice();
+            if (releaseDevice()) {
+                releaseSince = 0;
+                releaseWarned = false;
+            } else {
+                wantRelease = true;  // the transfer has not come back yet: try again next pass
+                uint32_t now = millis();
+                if (releaseSince == 0) {
+                    releaseSince = now ? now : 1;
+                } else if (!releaseWarned && now - releaseSince > 5000) {
+                    releaseWarned = true;
+                    Serial.println("usb: teardown still waiting for the keyboard's transfer after 5 s");
+                }
+            }
         }
-        if (wantOpen) {
+        // a device is opened only once the last one has fully gone, so nothing still queued is overwritten. If
+        // that takes too long the state machine's 3 s time-out counts it as a failure
+        if (wantOpen && device == nullptr && transfer == nullptr) {
             wantOpen = false;
-            openMidiDevice();
+            uint8_t result = (uint8_t)openMidiDevice();
+            post(Msg::Opened, &result, 1);
         }
     }
 }
 
 class EspPower : public UsbPower {
    public:
-    void setVbus(bool on) override { digitalWrite(PIN_HOST_EN, on ? HIGH : LOW); }
+    void setVbus(bool on) override {
+        digitalWrite(PIN_HOST_EN, on ? HIGH : LOW);
+        vbusOn = on;
+    }
 };
 
 class EspPort : public UsbHostPort {
@@ -205,6 +243,53 @@ UsbMidiParser parser;
 NoteBus *noteBus = nullptr;
 bool started = false;
 volatile bool wantAllowed = true;
+UsbState shown = UsbState::Off;
+UsbOpen opened = UsbOpen::Failed;  // how the last open ended, so a refusal can say why
+
+// one short line on the console for each state change, so a bring-up run shows what the port did and why. The
+// state machine itself stays silent and is tested on the host
+void note() {
+    UsbState now = fsm.state();
+    if (now == shown) {
+        return;
+    }
+    shown = now;
+    switch (now) {
+        case UsbState::Off:
+            Serial.println("usb: port off, no usable DC supply");
+            break;
+        case UsbState::Waiting:
+            Serial.println("usb: VBUS on, waiting for a keyboard");
+            break;
+        case UsbState::Enumerating:
+            opened = UsbOpen::Failed;  // a time-out or a drop-off before the open ends is a failure too
+            Serial.println("usb: device attached, opening it");
+            break;
+        case UsbState::Ready:
+            Serial.println("usb: keyboard streaming");
+            break;
+        case UsbState::PowerCycle:
+            Serial.printf("usb: power cycle, VBUS off for %lu ms\n", (unsigned long)fsm.offMs());
+            break;
+        case UsbState::Rejected:
+            if (opened == UsbOpen::NotMidi) {
+                Serial.println("usb: refused, not a MIDI keyboard. VBUS stays on for the next device");
+            } else {
+                Serial.printf("usb: %u failures in a row, resting with VBUS on until the next device\n",
+                              (unsigned)UsbHostFsm::kMaxEnumFailures);
+            }
+            break;
+        case UsbState::Overcurrent:
+            Serial.printf("usb: overcurrent %u of %u, VBUS off for %lu s\n", (unsigned)fsm.overcurrents(),
+                          (unsigned)UsbHostFsm::kMaxOvercurrent,
+                          (unsigned long)(UsbHostFsm::kOvercurrentCoolMs / 1000));
+            break;
+        case UsbState::Latched:
+            Serial.printf("usb: overcurrent %u times in a row, port latched off until a restart\n",
+                          (unsigned)UsbHostFsm::kMaxOvercurrent);
+            break;
+    }
+}
 
 }  // namespace
 
@@ -247,9 +332,10 @@ void UsbMidiHost::poll() {
         return;
     }
     fsm.setPowerAllowed(wantAllowed);
-    if (digitalRead(PIN_HOST_FAULT) == LOW) {
-        fsm.onOvercurrent();
-    }
+    note();
+    // the switch pulls the line low on a fault and lets it go once VBUS is off: the state machine counts it once
+    fsm.onFaultLine(digitalRead(PIN_HOST_FAULT) == LOW);
+    note();
     BusSink sink(*noteBus);
     Item item;
     while (xQueueReceive(queue, &item, 0) == pdTRUE) {
@@ -260,11 +346,17 @@ void UsbMidiHost::poll() {
             case Msg::Detached:
                 fsm.onDeviceDetached();
                 break;
-            case Msg::Enumerated:
-                fsm.onEnumerated(true, true);
+            case Msg::Opened:
+                if (item.length == 1 && item.data[0] <= (uint8_t)UsbOpen::Failed) {
+                    if (fsm.state() == UsbState::Enumerating) {
+                        opened = (UsbOpen)item.data[0];  // a late answer to an open already given up on is not kept
+                    }
+                    // a failed open retries, only a device with no MIDI is refused
+                    fsm.onOpened((UsbOpen)item.data[0]);
+                }
                 break;
-            case Msg::Rejected:
-                fsm.onEnumerated(true, false);
+            case Msg::Lost:
+                fsm.onStreamLost();  // the keyboard is there but its notes stopped
                 break;
             case Msg::Data:
                 if (fsm.streaming()) {
@@ -272,8 +364,10 @@ void UsbMidiHost::poll() {
                 }
                 break;
         }
+        note();
     }
     fsm.tick();
+    note();
 }
 
 }  // namespace melophos

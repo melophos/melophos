@@ -9,6 +9,8 @@ interface Allowed {
   file: string;
   rule: string;
   reason: string;
+  // when set, only a violation whose excerpt holds this text is allowed, so a second use in the same file is caught
+  excerpt?: string;
 }
 
 const allow = JSON.parse(read("tests/design-rules.allow.json")) as Allowed[];
@@ -54,7 +56,8 @@ function unlistedPairs(): Violation[] {
 
 describe("the product source", () => {
   const all: Violation[] = [...files.flatMap(scanFile), ...unlistedPairs()];
-  const isAllowed = (v: Violation) => allow.some((a) => a.file === v.file && a.rule === v.rule);
+  const covers = (a: Allowed, v: Violation): boolean => a.file === v.file && a.rule === v.rule && (a.excerpt === undefined || v.excerpt.includes(a.excerpt));
+  const isAllowed = (v: Violation) => allow.some((a) => covers(a, v));
 
   it("has no violation outside the allow list", () => {
     const failures = all
@@ -67,7 +70,7 @@ describe("the product source", () => {
   });
 
   it("keeps the allow list honest: every entry still matches a violation and gives a reason", () => {
-    const stale = allow.filter((a) => !all.some((v) => v.file === a.file && v.rule === a.rule));
+    const stale = allow.filter((a) => !all.some((v) => covers(a, v)));
     expect(stale.map((a) => `${a.file} [${a.rule}]`), "allow-list entries that no longer match").toEqual([]);
     for (const a of allow) {
       expect(a.reason.length, `${a.file} [${a.rule}] has no reason`).toBeGreaterThan(10);
