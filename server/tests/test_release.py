@@ -15,6 +15,7 @@ import shutil
 import stat
 import subprocess
 import threading
+import time
 import tomllib
 from pathlib import Path
 
@@ -617,6 +618,20 @@ def action_pins():
                 yield path.name, m.group(1), m.group(2), m.group(3)
 
 
+def is_commit(repo: str, sha: str) -> bool | None:
+    """True when GitHub has the commit in that repository, False when it says Not Found and None when it gives no
+    answer. Many jobs ask at once on a busy day and a refused or failed call is no proof against a pin, so it is
+    asked again before it counts as no answer."""
+    for wait in (0, 2, 5):
+        time.sleep(wait)
+        done = run("gh", "api", f"repos/{repo}/git/commits/{sha}", "--jq", ".sha")
+        if done.returncode == 0:
+            return done.stdout.strip() == sha
+        if "HTTP 404" in done.stderr or "HTTP 422" in done.stderr:
+            return False
+    return None
+
+
 def test_every_pin_is_a_commit_of_the_actions_own_repository_when_the_api_can_be_reached():
     """A tag object or a commit of another repository would pass a pattern check and fail to run. Asked of GitHub."""
     if shutil.which("gh") is None:
@@ -625,14 +640,15 @@ def test_every_pin_is_a_commit_of_the_actions_own_repository_when_the_api_can_be
         pytest.skip("the GitHub API cannot be reached, so the pins were only checked by their shape")
     pins = sorted(set(action_pins()))
     assert pins
+    unanswered = []
     for workflow_name, repo, sha, version in pins:
-        done = run("gh", "api", f"repos/{repo}/git/commits/{sha}", "--jq", ".sha")
-        assert done.returncode == 0 and done.stdout.strip() == sha, (
-            workflow_name,
-            repo,
-            sha,
-            version,
-            "is not a commit of that repository",
+        answer = is_commit(repo, sha)
+        assert answer is not False, (workflow_name, repo, sha, version, "is not a commit of that repository")
+        if answer is None:
+            unanswered.append(f"{repo}@{version}")
+    if unanswered:
+        pytest.skip(
+            f"GitHub did not answer for {', '.join(unanswered)}, so those pins were only checked by their shape"
         )
 
 
@@ -642,13 +658,16 @@ def test_the_pin_check_itself_rejects_a_tag_object_and_a_wrong_repository():
     tag_object = (
         "913db5cf77ef624b914090bad9e1615f7f6e099d"  # the annotated tag object of v25.0.0, not a commit
     )
-    assert (
-        run("gh", "api", f"repos/DavidAnson/markdownlint-cli2-action/git/commits/{tag_object}").returncode
-        != 0
-    )
     real = "696eb3f2509270d7b882d2aa68347bc676e7af34"
-    assert run("gh", "api", f"repos/actions/checkout/git/commits/{real}").returncode != 0
-    assert run("gh", "api", f"repos/DavidAnson/markdownlint-cli2-action/git/commits/{real}").returncode == 0
+    answers = [
+        is_commit("DavidAnson/markdownlint-cli2-action", tag_object),
+        is_commit("actions/checkout", real),
+        is_commit("DavidAnson/markdownlint-cli2-action", real),
+    ]
+    # only the real commit's silence means GitHub is not answering. Once it answers, a Not Found must read as no
+    if answers[2] is None:
+        pytest.skip("GitHub did not answer, so the pin check could not be tried")
+    assert answers == [False, False, True]
 
 
 @needs_shellcheck
