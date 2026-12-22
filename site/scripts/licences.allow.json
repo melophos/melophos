@@ -84,11 +84,6 @@
     "reason": "Permissive licence compatible with AGPL-3.0-or-later. Build time only and never shipped to visitors"
   },
   {
-    "package": "sentry",
-    "licence": "Apache*",
-    "reason": "Permissive licence compatible with AGPL-3.0-or-later. Build time only and never shipped to visitors"
-  },
-  {
     "package": "spdx-exceptions",
     "licence": "CC-BY-3.0",
     "reason": "Data file or list of names with a Creative Commons or public domain licence. Build time only and never shipped to visitors"
