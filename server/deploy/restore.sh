@@ -33,7 +33,9 @@ envval() { # file, key: the value as text. The file is never run as shell code
 }
 pguser="$(envval .env POSTGRES_USER)"
 pgdb="$(envval .env POSTGRES_DB)"
-[ -n "$pguser" ] && [ -n "$pgdb" ] || fail "POSTGRES_USER and POSTGRES_DB must be set in .env"
+if [ -z "$pguser" ] || [ -z "$pgdb" ]; then
+    fail "POSTGRES_USER and POSTGRES_DB must be set in .env"
+fi
 
 umask 077
 work="$(mktemp -d)"
@@ -86,7 +88,9 @@ version_number() { # vMAJOR.MINOR.PATCH to one comparable number or nothing
 }
 if [ "$saved_version" != "$current_version" ]; then
     a="$(version_number "$saved_version")"; b="$(version_number "$current_version")"
-    [ -n "$a" ] && [ -n "$b" ] || fail "the backup is from version $saved_version and this install is $current_version. They cannot be compared, so install the same version first"
+    if [ -z "$a" ] || [ -z "$b" ]; then
+        fail "the backup is from version $saved_version and this install is $current_version. They cannot be compared, so install the same version first"
+    fi
     [ "$a" -le "$b" ] || fail "the backup is from $saved_version, which is newer than this install ($current_version). Update first, then restore"
     echo "note: the backup is from $saved_version and this is $current_version. Migrations bring the data forward when the stack starts."
 fi

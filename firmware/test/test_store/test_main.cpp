@@ -99,7 +99,7 @@ void test_refusals_that_write_nothing_leave_the_save_limit_alone() {
     ProfileStore s(flash, &clock);
     TEST_ASSERT_EQUAL(ProfileStore::Ok, s.begin());
     for (int i = 0; i < 7; i++) {
-        char id[8];
+        char id[16];
         snprintf(id, sizeof id, "p%d", i);
         TEST_ASSERT_EQUAL(ProfileStore::Ok, s.save(make(id)));
     }
@@ -118,7 +118,7 @@ void test_refusals_that_write_nothing_leave_the_save_limit_alone() {
         TEST_ASSERT_EQUAL(ProfileStore::Full, s.save(make("p8")));
     }
     for (int i = 0; i < 8; i++) {
-        char id[8];
+        char id[16];
         snprintf(id, sizeof id, "p%d", i);
         TEST_ASSERT_EQUAL_MESSAGE(ProfileStore::Ok, s.save(make(id, 40, 90)), id);
     }
@@ -173,7 +173,7 @@ void test_saves_come_in_a_burst_of_eight_then_one_a_minute() {
     ProfileStore s(flash, &clock);
     s.begin();
     for (int i = 0; i < 8; i++) {
-        char id[8];
+        char id[16];
         snprintf(id, sizeof id, "p%d", i);
         TEST_ASSERT_EQUAL(ProfileStore::Ok, s.save(make(id)));
     }
@@ -194,7 +194,7 @@ void test_saves_come_in_a_burst_of_eight_then_one_a_minute() {
     // three minutes bring back three
     clock.advance(3 * 60000);
     for (int i = 1; i <= 3; i++) {
-        char id[8];
+        char id[16];
         snprintf(id, sizeof id, "p%d", i);
         TEST_ASSERT_EQUAL(ProfileStore::Ok, s.save(make(id, 40, 90)));
     }
@@ -202,7 +202,7 @@ void test_saves_come_in_a_burst_of_eight_then_one_a_minute() {
     // and a long quiet spell refills to eight, never more
     clock.advance(60 * 60000);
     for (int i = 0; i < 8; i++) {
-        char id[8];
+        char id[16];
         snprintf(id, sizeof id, "p%d", i);
         TEST_ASSERT_EQUAL(ProfileStore::Ok, s.save(make(id, 36, 96)));
     }
@@ -681,7 +681,7 @@ void test_the_eighth_profile_stays_active_across_a_restart() {
         ProfileStore s(flash);
         s.begin();
         for (int i = 1; i <= 8; i++) {
-            char id[8];
+            char id[16];
             snprintf(id, sizeof id, "p%d", i);
             TEST_ASSERT_EQUAL(ProfileStore::Ok, s.save(make(id)));
         }
@@ -959,7 +959,7 @@ void test_a_refused_place_goes_to_a_new_profile_only_when_no_other_is_free() {
     s.begin();
     char reply[600];
     for (int i = 1; i <= 7; i++) {
-        char id[8];
+        char id[16];
         snprintf(id, sizeof id, "p%d", i);
         TEST_ASSERT_EQUAL(ProfileStore::Ok, s.save(make(id)));
         TEST_ASSERT_FALSE(command(s, "switch keys", reply, sizeof reply));
