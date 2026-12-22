@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-22
+
 Everything here is checked by host tests, a test database and broker, fakes and browser tests. Nothing in it has run on a real hub, light bar, keyboard or third-party service yet.
 
 ### Added
@@ -31,6 +33,7 @@ Everything here is checked by host tests, a test database and broker, fakes and 
 
 ### Changed
 
+- Dependency updates for the Studio, the site, the server images and compose files, the WebAssembly package, the Discord worker and the installer page test.
 - The pictures of the hub and the five light bars in `hardware/images/` show every part, with the makers' own shapes for the jack, the encoder, the feed headers and the LEDs. The hub and octave bar pages gain three more views: from the other side, from the front edge and the underside at an angle.
 - The hub keeps a whole offline session of up to 4096 note events (batches are joined and the queue holds 160 messages). The saved last session keeps the newest 1000 note events and counts the older ones.
 - The hub saves profiles in a burst of 8 and then one a minute. Refusals name the limit and the wait.
