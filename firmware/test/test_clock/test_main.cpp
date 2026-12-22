@@ -1,3 +1,5 @@
+#include <stdio.h>
+#include <string.h>
 #include <unity.h>
 
 #include "../support/fakes.h"
@@ -431,6 +433,171 @@ void test_a_synced_true_answer_corrects_the_clock_as_before() {
     TEST_ASSERT_FALSE(g.holding());
 }
 
+// the hub's millisecond counter wraps after 49.7 days. Read at the main loop's pace (here once an hour) the wall
+// clock keeps rising through the wrap with nothing re-anchoring it and stays exact to the second
+void test_the_wall_clock_keeps_rising_through_the_49_day_wrap_with_no_reanchor() {
+    FakeClock clock;
+    clock.now = 0xFFFFFFFFu - 10u * 86400000u;  // ten days before the counter wraps
+    ClockGuard g(clock, kBuild);
+    g.offer(kBuild + 60);
+    int64_t start = g.epochSeconds();
+    int64_t last = start;
+    uint64_t elapsedMs = 0;
+    for (int h = 0; h < 120 * 24; h++) {  // 120 days: three counter wraps and two 49.7 day spans since the anchor
+        clock.advance(3600000u);
+        elapsedMs += 3600000u;
+        int64_t now = g.epochSeconds();
+        TEST_ASSERT_TRUE_MESSAGE(now > last, "the wall clock stepped back");
+        TEST_ASSERT_EQUAL(start + (int64_t)(elapsedMs / 1000), now);
+        last = now;
+    }
+    // the dating clock and the sub-second remainder follow the same anchor
+    clock.advance(999);
+    TEST_ASSERT_EQUAL(last, g.datingSeconds());
+    clock.advance(1);
+    TEST_ASSERT_EQUAL(last + 1, g.datingSeconds());
+}
+
+// the server says its own clock is not set: sessions are held and datingSeconds() answers 0, but every read must
+// still move the anchor. 50 days of reads four times an hour while holding, then 50 more with only the main loop's
+// pass (an idle publisher's tick) reading it
+void test_the_clock_keeps_counting_while_the_servers_clock_is_unset() {
+    FakeClock clock;
+    ClockGuard g(clock, kBuild);
+    const int64_t t0 = kBuild + 3600;
+    g.offerServer(t0, true);
+    g.offerServer(t0, false);
+    TEST_ASSERT_TRUE(g.holding());
+    uint64_t elapsedMs = 0;
+    for (int q = 0; q < 50 * 24 * 4; q++) {
+        clock.advance(900000u);
+        elapsedMs += 900000u;
+        TEST_ASSERT_EQUAL(0, (int)g.datingSeconds());
+    }
+    TEST_ASSERT_EQUAL(t0 + (int64_t)(elapsedMs / 1000), g.epochSeconds());
+    OfflineQueue queue;
+    SessionPublisher pub(queue, g, 1);
+    for (int q = 0; q < 50 * 24 * 4; q++) {
+        clock.advance(900000u);
+        elapsedMs += 900000u;
+        pub.tick(clock.now);
+    }
+    TEST_ASSERT_TRUE(g.holding());
+    TEST_ASSERT_EQUAL(t0 + (int64_t)(elapsedMs / 1000), g.epochSeconds());
+}
+
+// anchors just before, at and just after the counter's wrap and reads on both sides of it: one read from a fresh
+// anchor each time, then every read in turn from one anchor (the sub-second remainder carried from read to read)
+void test_the_wall_clock_is_exact_on_both_sides_of_the_counter_wrap() {
+    const uint32_t anchors[] = {0xFFFFFFFFu - 999u, 0xFFFFFFFFu, 0u};
+    const uint32_t reads[] = {0xFFFFFFFEu, 0xFFFFFFFFu, 0u, 1u, 999u, 1000u};
+    const int64_t t0 = kBuild + 60;
+    for (uint32_t a : anchors) {
+        for (uint32_t r : reads) {
+            FakeClock clock;
+            clock.now = a;
+            ClockGuard g(clock, kBuild);
+            g.offer(t0);
+            clock.now = r;
+            TEST_ASSERT_EQUAL(t0 + (int64_t)((uint32_t)(r - a) / 1000u), g.epochSeconds());
+        }
+        FakeClock clock;
+        clock.now = a;
+        ClockGuard g(clock, kBuild);
+        g.offer(t0);
+        uint64_t total = 0;
+        uint32_t prev = a;
+        for (uint32_t r : reads) {
+            total += (uint32_t)(r - prev);  // every gap is under 2^32 ms, so nothing is lost however long the total
+            prev = r;
+            clock.now = r;
+            TEST_ASSERT_EQUAL(t0 + (int64_t)(total / 1000), g.epochSeconds());
+        }
+    }
+}
+
+// one gap with no read in it: 30 days and 2^32 - 1 ms are counted to the second, a gap of exactly 2^32 ms reads
+// as no time at all (the limit the clock's comment gives, which the main loop's reads keep it far from)
+void test_single_gaps_are_exact_up_to_the_counters_range_and_a_whole_wrap_is_lost() {
+    const uint32_t anchors[] = {0xFFFFFFFFu - 999u, 0xFFFFFFFFu, 0u, 123456789u};
+    const uint64_t gaps[] = {30ull * 86400000ull, 4294967295ull, 4294967296ull};
+    const int64_t counted[] = {30LL * 86400, 4294967LL, 0};
+    for (uint32_t a : anchors) {
+        for (int i = 0; i < 3; i++) {
+            FakeClock clock;
+            clock.now = a;
+            ClockGuard g(clock, kBuild);
+            g.offer(kBuild + 60);
+            clock.now = (uint32_t)(a + gaps[i]);
+            TEST_ASSERT_EQUAL(kBuild + 60 + counted[i], g.epochSeconds());
+        }
+    }
+}
+
+// weeks away from the server with a wrong SNTP time, read on every pass as the main loop does. When the server is
+// heard again its correction still moves the session waiting in the queue and the one being recorded. Past
+// 24.8 days the uptime since the wrong time was taken no longer fits a signed 32 bit difference
+void test_a_correction_after_weeks_away_redates_the_queue_and_the_recording_session() {
+    const uint32_t awayDays[] = {10, 24, 25, 30};
+    for (uint32_t days : awayDays) {
+        FakeClock clock;
+        clock.now = 5000;
+        ClockGuard g(clock, kBuild);
+        OfflineQueue queue;
+        SessionPublisher pub(queue, g, 3);
+        ClockSync sync(g, queue, &pub, sayNothing);
+        const int64_t truthAt5000 = kBuild + 3600;
+        g.offer(kBuild + 6 * 86400);  // a first SNTP reply six days ahead of the truth: taken at once
+        for (uint32_t h = 0; h < days * 24; h++) {
+            clock.advance(3600000u);
+            (void)g.datingSeconds();
+        }
+        QueueEntry late{};
+        late.kind = Kind::Session;
+        strcpy(late.ref, "late");
+        strcpy(late.profile, "piano-88");
+        late.startWall = g.datingSeconds() - 1800;  // played half an hour ago and dated by the wrong clock
+        queue.push(late, nullptr, 0, clock.now - 1800000u);
+        pub.onNote(NoteEvent{clock.now, 60, 80, 0, NoteSource::UsbMidi});  // and one being recorded now
+        const int64_t trueNow = truthAt5000 + (int64_t)((clock.now - 5000u) / 1000u);
+        sync.onServerTime(trueNow, true);
+        pub.tick(clock.now + SessionPublisher::kIdleGapMs + 1);  // the recorded session ends and is queued
+        int seen = 0;
+        QueueEntry e{};
+        while (queue.front(e)) {
+            int64_t want = strcmp(e.ref, "late") == 0 ? trueNow - 1800 : trueNow;
+            int64_t err = e.startWall - want;
+            char why[96];
+            snprintf(why, sizeof why, "%s kept the wrong date after %u days away (%lld s off)", e.ref, (unsigned)days, (long long)err);
+            TEST_ASSERT_TRUE_MESSAGE(err <= 2 && err >= -2, why);
+            queue.popFront();
+            seen++;
+        }
+        TEST_ASSERT_EQUAL(3, seen);  // the held session, then the recorded one's notes and its end
+    }
+}
+
+// a synced server_time from before this firmware's build (less a day) is not a time at all: ignored, as offer()
+// ignores such an SNTP reply. A server that says its clock is not set still holds sessions, whatever it sends
+void test_a_server_time_older_than_the_firmware_is_ignored() {
+    FakeClock clock;
+    ClockGuard g(clock, kBuild);
+    TEST_ASSERT_FALSE(g.offerServer(kBuild - 86400 - 1, true));
+    TEST_ASSERT_EQUAL(0, (int)g.epochSeconds());
+    TEST_ASSERT_FALSE(g.serverHeard());
+    g.offer(kBuild + 3600);
+    TEST_ASSERT_FALSE(g.offerServer(kBuild - 2 * 86400, true));
+    TEST_ASSERT_EQUAL(kBuild + 3600, g.epochSeconds());
+    TEST_ASSERT_FALSE(g.sntpDistrusted());
+    TEST_ASSERT_FALSE(g.serverHeard());
+    FakeClock c2;
+    ClockGuard h(c2, kBuild);
+    h.offerServer(kBuild - 86400, true);  // a day before the build is still a time, as for offer()
+    TEST_ASSERT_EQUAL(kBuild - 86400, h.epochSeconds());
+    TEST_ASSERT_FALSE(h.offerServer(kBuild - 200LL * 86400, false));
+    TEST_ASSERT_TRUE(h.holding());
+}
+
 int main() {
     UNITY_BEGIN();
     RUN_TEST(test_the_build_time_parses_from_the_compilers_strings);
@@ -453,5 +620,11 @@ int main() {
     RUN_TEST(test_the_recording_session_is_redated_through_the_hand_over);
     RUN_TEST(test_a_server_that_says_its_clock_is_not_set_corrects_nothing_holds_sessions_and_says_so_once);
     RUN_TEST(test_a_synced_true_answer_corrects_the_clock_as_before);
+    RUN_TEST(test_the_wall_clock_keeps_rising_through_the_49_day_wrap_with_no_reanchor);
+    RUN_TEST(test_the_clock_keeps_counting_while_the_servers_clock_is_unset);
+    RUN_TEST(test_the_wall_clock_is_exact_on_both_sides_of_the_counter_wrap);
+    RUN_TEST(test_single_gaps_are_exact_up_to_the_counters_range_and_a_whole_wrap_is_lost);
+    RUN_TEST(test_a_correction_after_weeks_away_redates_the_queue_and_the_recording_session);
+    RUN_TEST(test_a_server_time_older_than_the_firmware_is_ignored);
     return UNITY_END();
 }

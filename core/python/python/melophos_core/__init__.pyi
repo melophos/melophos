@@ -1,4 +1,4 @@
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterator, Sequence
 from typing import Literal
 
 Note = tuple[int, int] | list[int]
@@ -73,7 +73,7 @@ class PushResult:
 class Follower:
     def __init__(
         self,
-        expected: Iterable[Note],
+        expected: Sequence[Note] | Iterator[Note],
         *,
         hands: Sequence[Hand | None] | None = None,
         start_ms: int | None = None,
@@ -94,15 +94,19 @@ class Follower:
     @property
     def position(self) -> int: ...
 
-def score(expected: Iterable[Note], played: Iterable[Note], window_ms: int = 150) -> Score: ...
+def score(
+    expected: Sequence[Note] | Iterator[Note],
+    played: Sequence[Note] | Iterator[Note],
+    window_ms: int = 150,
+) -> Score: ...
 def follow(
-    expected: Iterable[Note],
-    played: Iterable[Note],
+    expected: Sequence[Note] | Iterator[Note],
+    played: Sequence[Note] | Iterator[Note],
     *,
     hands: Sequence[Hand | None] | None = None,
     start_ms: int | None = None,
     practise: Practise | None = None,
-    jumps: Iterable[Jump] | None = None,
+    jumps: Sequence[Jump] | Iterator[Jump] | None = None,
     window_ms: int = 150,
     band: int = 16,
     pause_ms: int = 2500,

@@ -7,6 +7,7 @@ Every query is written so the planner can use an index: lists walk (device_id, s
 import base64
 import binascii
 import json
+import logging
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -16,7 +17,11 @@ import psycopg
 
 from .db import Pool, Row
 from .schemas import MAX_EVENT_MS, NoteEvent, Page, PracticeSessionIn, PracticeSessionOut, SessionSummary
+from .scoring import mark_pending_hook
 from .stats import summarise
+from .webhooks import enqueue_hook
+
+log = logging.getLogger("melophos.store")
 
 MAX_PAGE = 200
 DEFAULT_PAGE = 50
@@ -38,6 +43,12 @@ class StorageFull(ValueError):
 # the most note events one account may keep. A 50 000-event session is about an hour of dense playing, so this is
 # 100 of them. Delete sessions to make room
 MAX_EVENTS_PER_ACCOUNT = 5_000_000
+
+# a hub ends a session after 2 minutes without a note and sends its `session` message then, so a session with no
+# message for 6 hours has lost that message rather than paused. The hourly tidy-up closes it, so its notes are shown
+# and can be deleted instead of only counting against the account
+QUIET_AFTER = timedelta(hours=6)
+QUIET_BATCH = 100  # sessions the tidy-up closes in one round
 
 
 def encode_cursor(*parts: Any) -> str:
@@ -74,6 +85,7 @@ def _session_out(row: Row) -> PracticeSessionOut:
         mean_timing_error_ms=row["mean_timing_error_ms"],
         final_speed_ppm=row["final_speed_ppm"],
         score_state=row["score_state"],
+        end_reason=row["end_reason"],
         clock_unsynced=row["clock_unsynced"],
         late=row["late"],
         unsure=row["unsure"],
@@ -95,7 +107,8 @@ def _session_out(row: Row) -> PracticeSessionOut:
 SESSION_COLUMNS = (
     "s.id, s.device_id, s.profile_id, s.started_at, s.song_id, s.mode, s.accuracy, s.mean_timing_error_ms,"
     " s.final_speed_ppm, s.score_state, s.late, s.unsure, s.score_hands, s.played_expected, s.played_accuracy, s.duration_ms,"
-    " s.notes_played, s.unique_notes, s.most_played_note, s.mean_velocity, s.notes_per_minute, s.clock_unsynced"
+    " s.notes_played, s.unique_notes, s.most_played_note, s.mean_velocity, s.notes_per_minute, s.clock_unsynced,"
+    " s.end_reason"
 )
 
 
@@ -122,6 +135,41 @@ class PgSessionStore:
             hook(conn, out, row["owner_id"])
         return out
 
+    def close_quiet(self, limit: int = QUIET_BATCH) -> int:
+        """The hourly tidy-up: close up to `limit` sessions whose hub has sent nothing for them in QUIET_AFTER, the
+        longest quiet first. Each closes in a transaction of its own, so one that fails is logged and left for the
+        next round while the rest still close. Returns how many closed."""
+        with self._pool.connection() as conn:
+            due = conn.execute(
+                "SELECT id FROM practice_sessions WHERE ended_at IS NULL AND last_message_at < now() - %s"
+                " ORDER BY last_message_at LIMIT %s",
+                (QUIET_AFTER, limit),
+            ).fetchall()
+        closed = 0
+        for row in due:
+            try:
+                with self._pool.connection() as conn, conn.transaction():
+                    closed += self.close_if_quiet(conn, row["id"])
+            except Exception:
+                log.exception("closing quiet session %s failed, the next round tries again", row["id"])
+        return closed
+
+    def close_if_quiet(self, conn: psycopg.Connection[Row], session_id: UUID) -> bool:
+        """Close one session in the caller's transaction if it is still open and quiet, as its own message would:
+        ended at its last event with the same summary and the finish hooks run, with the reason `quiet`. The row is
+        locked and checked again first, so a message that came since it was picked keeps it open. A row that a
+        hub's message holds is skipped rather than waited for: that message decides and the next round looks again."""
+        row = conn.execute(
+            "SELECT id, started_at FROM practice_sessions WHERE id = %s AND ended_at IS NULL"
+            " AND last_message_at < now() - %s FOR UPDATE SKIP LOCKED",
+            (session_id, QUIET_AFTER),
+        ).fetchone()
+        if row is None:
+            return False
+        finalise_session(conn, row["id"], row["started_at"], "quiet")
+        self.run_finish_hooks(conn, row["id"])
+        return True
+
     def add(self, session: PracticeSessionIn, device_id: str) -> PracticeSessionOut:
         summary = summarise(session.events)
         events = sorted(session.events, key=lambda e: e.t_ms)
@@ -136,8 +184,9 @@ class PgSessionStore:
                 raise UnknownSong("song_id is not one of this account's songs")
             row = conn.execute(
                 "INSERT INTO practice_sessions (device_id, profile_id, song_id, mode, started_at, ended_at,"
-                " notes_played, duration_ms, unique_notes, most_played_note, mean_velocity, notes_per_minute,"
-                " event_count, clock_unsynced) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id",
+                " end_reason, notes_played, duration_ms, unique_notes, most_played_note, mean_velocity,"
+                " notes_per_minute, event_count, clock_unsynced)"
+                " VALUES (%s,%s,%s,%s,%s,%s,'message',%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id",
                 (
                     device_id,
                     session.profile_id,
@@ -300,8 +349,11 @@ def insert_events(
             )
 
 
-def finalise_session(conn: psycopg.Connection[Row], session_id: UUID, started_at: datetime) -> None:
-    """Summarise the events stored so far and close the session. Used when a hub reports it over MQTT."""
+def finalise_session(
+    conn: psycopg.Connection[Row], session_id: UUID, started_at: datetime, reason: str = "message"
+) -> None:
+    """Summarise the events stored so far and close the session, ended at its last event. A hub's `session` message
+    closes it with the reason `message` and the tidy-up with `quiet`."""
     rows = conn.execute(
         "SELECT at, note, velocity, channel, source FROM note_events WHERE session_id = %s AND at >= %s"
         " AND at <= %s ORDER BY at, idx",
@@ -319,10 +371,12 @@ def finalise_session(conn: psycopg.Connection[Row], session_id: UUID, started_at
     ]
     summary = summarise(events)
     conn.execute(
-        "UPDATE practice_sessions SET ended_at = %s, notes_played = %s, duration_ms = %s, unique_notes = %s,"
-        " most_played_note = %s, mean_velocity = %s, notes_per_minute = %s, event_count = %s WHERE id = %s",
+        "UPDATE practice_sessions SET ended_at = %s, end_reason = %s, notes_played = %s, duration_ms = %s,"
+        " unique_notes = %s, most_played_note = %s, mean_velocity = %s, notes_per_minute = %s, event_count = %s"
+        " WHERE id = %s",
         (
             started_at + timedelta(milliseconds=summary.duration_ms),
+            reason,
             summary.notes_played,
             summary.duration_ms,
             summary.unique_notes,
@@ -351,3 +405,12 @@ def stored_events(conn: psycopg.Connection[Row], device_id: str) -> int:
         (device_id,),
     ).fetchone()
     return int(row["stored_events"]) if row else 0
+
+
+def finishing_store(pool: Pool) -> PgSessionStore:
+    """A store with the hooks every finished session runs: scoring is queued for a session that names a song and a
+    webhook delivery for each endpoint. The worker's tidy-up finishes sessions with it. The API's store gets the same
+    hooks in create_app and a test holds the two to the same list."""
+    store = PgSessionStore(pool)
+    store.finish_hooks += [mark_pending_hook, enqueue_hook]
+    return store

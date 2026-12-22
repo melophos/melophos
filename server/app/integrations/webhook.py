@@ -23,6 +23,7 @@ def payload_for(session: PracticeSessionOut) -> dict[str, object]:
         "device_id": session.device_id,
         "profile_id": session.profile_id,
         "started_at": session.started_at.isoformat(),
+        "end_reason": session.end_reason,
         "summary": session.summary.model_dump(),
     }
 

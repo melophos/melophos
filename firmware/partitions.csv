@@ -1,6 +1,6 @@
 # 4 MB layout shared by both board environments. Two app slots leave room for
-# a Wi-Fi update with rollback. profiles holds the 20 sectors ProfileStore
-# uses and state holds the small counters that must survive power cuts (the
+# a Wi-Fi update with rollback. profiles holds 20 sectors: ProfileStore uses 18
+# and two are spare. state holds the small counters that must survive power cuts (the
 # boot counter, the update trial record and the version floor, two sectors each).
 # outbox keeps the last session across a power cut (four sectors). Nothing here
 # has booted on a board yet.

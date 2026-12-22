@@ -1,0 +1,1 @@
+{ "id": "string-below-zero", "name": "A string below note 0", "type": "fretboard", "strings": [40, -5, 50, 55, 59, 64], "frets": 12, "leds": { "layout": "grid" } }

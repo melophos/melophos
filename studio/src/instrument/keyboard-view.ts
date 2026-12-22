@@ -19,7 +19,8 @@ const WHITE_HEIGHT = 150;
 const BLACK_HEIGHT = 94;
 const TOTAL_HEIGHT = KEYS_TOP + WHITE_HEIGHT + 10;
 
-export type Cue = { note: number; hand: Hand; role: "next" | "soon" };
+// remote is a key the other person in a room is holding, drawn like a next note but named for who played it
+export type Cue = { note: number; hand: Hand; role: "next" | "soon" | "remote" };
 export type LabelMode = "c" | "white" | "none";
 
 export interface KeyboardOptions {
@@ -289,12 +290,12 @@ export class KeyboardView {
     }
     put(nodes.group, "data-held", held && !wrong ? "true" : "false");
     // a name printed on a dark fill is drawn in white
-    if (nodes.label) put(nodes.label, "data-tone", wrong || (cue?.role === "next" && hand === "left") ? "light" : "dark");
+    if (nodes.label) put(nodes.label, "data-tone", wrong || ((cue?.role === "next" || cue?.role === "remote") && hand === "left") ? "light" : "dark");
     put(nodes.group, "aria-pressed", String(held));
     let name = spokenName(note, this.names);
     if (wrong) name += ", wrong note";
     else if (this.unsure.has(note)) name += ", not judged";
-    else if (cue) name += cue.role === "next" ? `, next note, ${cue.hand} hand` : `, coming up, ${cue.hand} hand`;
+    else if (cue) name += cue.role === "next" ? `, next note, ${cue.hand} hand` : cue.role === "remote" ? `, played by the other person, ${cue.hand} hand` : `, coming up, ${cue.hand} hand`;
     put(nodes.group, "aria-label", name);
   }
 

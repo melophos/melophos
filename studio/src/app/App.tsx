@@ -8,8 +8,9 @@ const Devices = lazy(() => import("./views/Devices").then((m) => ({ default: m.D
 const Diagnostics = lazy(() => import("./views/Diagnostics").then((m) => ({ default: m.Diagnostics })));
 const Library = lazy(() => import("./views/Library").then((m) => ({ default: m.Library })));
 const Piece = lazy(() => import("./views/Piece").then((m) => ({ default: m.Piece })));
+const Room = lazy(() => import("./views/Room").then((m) => ({ default: m.Room })));
 import { Practise } from "./views/Practise";
-import { Progress } from "./views/Progress";
+const Progress = lazy(() => import("./views/Progress").then((m) => ({ default: m.Progress })));
 const Bests = lazy(() => import("./views/Bests").then((m) => ({ default: m.Bests })));
 const Settings = lazy(() => import("./views/Settings").then((m) => ({ default: m.Settings })));
 import { Start } from "./views/Start";
@@ -102,6 +103,9 @@ export function App(): ReactNode {
   useEffect(() => {
     midi.only = settings.midiInput || null;
   }, [settings.midiInput]);
+  useEffect(() => {
+    midi.guideTo = settings.midiOutput || null;
+  }, [settings.midiOutput]);
   const practising = first === "practise" || first === "try" || first === "game";
 
   // the focus moves to the main region on a change of view
@@ -157,6 +161,9 @@ export function App(): ReactNode {
     case "settings":
       view = <Settings section={second} />;
       break;
+    case "room":
+      view = <Room key={second} id={second} joinToken={route.parts[2] ?? ""} />;
+      break;
     case "about":
       view = <About />;
       break;
@@ -176,7 +183,15 @@ export function App(): ReactNode {
 
   return (
     <div className={practising ? "shell shell-practice" : "shell"} data-controls={settings.controls}>
-      <a className="skip-link" href="#main">
+      {/* the address hash is the router, so the skip link moves focus itself and leaves the address alone */}
+      <a
+        className="skip-link"
+        href="#main"
+        onClick={(e) => {
+          e.preventDefault();
+          document.getElementById("main")?.focus();
+        }}
+      >
         Skip to the content
       </a>
       <header className="shell-top">

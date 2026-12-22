@@ -23,9 +23,11 @@ A plain WS2812B strip is designed to work too, through a profile that picks the 
 
 ## Guitars
 
-A fretboard profile lists the open-string notes and the number of frets. The fret bar is a grid with one LED per string per fret. `serpentine` is `true` when alternate strings run in opposite directions, which is how most flexible grids are wired.
+A fretboard profile lists the open-string notes and the number of frets. The fret bar is designed as a grid with one LED per string per fret. After `offset` LEDs the grid runs along the lowest string from fret 1 to the last fret, then along the next string. `serpentine` is `true` when every second string runs the other way, which is how most flexible grids are wired. `reversed` mirrors the whole grid for a data line that enters at the far end. A grid holds at most 150 LEDs, offset included.
 
-A note appears at several places on a guitar neck. Guided songs carry the intended string and fret; free play lights every position of the played note dimly and the most likely one brightly.
+A note appears at several places on a guitar neck. The hub's fret mapper (`firmware/lib/fretmap`) finds every string and fret where a note can be played and the LED for each. An open string has no LED, because the grid starts at fret 1, so the open-string position of a note lights nothing.
+
+No fret bar has been built and the hub cannot light one yet. It stores a fretboard profile but refuses to make it the active profile, with a message that says why. A hub that finds a fretboard active at start-up lights the keys with the built-in 88-key profile and says so on serial.
 
 ## Adding an instrument
 

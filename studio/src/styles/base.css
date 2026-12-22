@@ -257,6 +257,7 @@ button:active:not(:disabled),
 }
 
 button:disabled,
+button[aria-disabled="true"],
 .button[aria-disabled="true"] {
   border-style: dashed;
   border-color: var(--border);

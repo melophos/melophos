@@ -164,6 +164,9 @@ function rehypeSite(options: RenderOptions, headings: Heading[]) {
           headings.push({ depth: level, text: label, id });
         }
 
+        // an image is checked as a link is, whether its source was written inline or by reference
+        if (node.tagName === "img" && typeof node.properties["src"] === "string") refuseUnsafe(node.properties["src"], "image source", options);
+
         if (node.tagName === "a" && typeof node.properties["href"] === "string") {
           const href = rewriteHref(node.properties["href"], options);
           node.properties["href"] = href;
@@ -186,8 +189,10 @@ function rehypeSite(options: RenderOptions, headings: Heading[]) {
 const SITE_HOST = new URL(SITE_URL).hostname;
 
 // the host is compared whole after parsing, so an address such as https://melophos.com.example.org is still marked
-// as leaving the site. a relative link stays on the site and a web address that does not parse is treated as leaving it
+// as leaving the site. a relative link stays on the site and a web address that does not parse is treated as leaving it.
+// two slashes (or a backslash in place of either) at the start name another host on the same scheme
 export function leavesSite(href: string): boolean {
+  if (/^[\\/]{2}/.test(href)) return true;
   if (!/^https?:\/\//i.test(href)) return false;
   try {
     return new URL(href).hostname !== SITE_HOST;
@@ -196,9 +201,31 @@ export function leavesSite(href: string): boolean {
   }
 }
 
+// the schemes a link or an image may name. any other could run code or carry a page of its own
+const SCHEMES = new Set(["http", "https", "mailto"]);
+
+// stops the build on an address a reader must never be sent to. the URL parser strips leading and trailing C0 controls
+// and spaces and removes tab and newline anywhere before it reads a scheme, so the check reads the address as it does
+function refuseUnsafe(address: string, what: string, options: RenderOptions): void {
+  const read = address.replace(/^[\u0000-\u0020]+|[\u0000-\u0020]+$/g, "").replace(/[\t\n\r]/g, "");
+  const scheme = /^([a-z][a-z0-9+.-]*):/i.exec(read)?.[1]?.toLowerCase();
+  if (scheme !== undefined && !SCHEMES.has(scheme)) {
+    throw new Error(`the ${what} ${JSON.stringify(address)} in ${options.file} uses the ${scheme}: scheme. Use http, https, mailto or a relative address`);
+  }
+  // without two slashes a browser reads the rest against the page's own address: on the https site http:evil.example
+  // goes to http://evil.example/ and leavesSite, which wants the full form, would not mark it as leaving
+  if ((scheme === "http" || scheme === "https") && !/^https?:\/\//i.test(read)) {
+    throw new Error(`the ${what} ${JSON.stringify(address)} in ${options.file} has no two slashes after ${scheme}:, so a browser reads it against the page's own address: write it in full, as https://host/path`);
+  }
+  if (/^[\\/]{2}/.test(read)) {
+    throw new Error(`the ${what} ${JSON.stringify(address)} in ${options.file} names another host without a scheme: write it in full with https://`);
+  }
+}
+
 // a link written for the repository becomes a link on the site when its target is a published page
 // and a link to the file on GitHub otherwise
 export function rewriteHref(href: string, options: RenderOptions): string {
+  refuseUnsafe(href, "link", options);
   if (/^[a-z][a-z0-9+.-]*:/i.test(href) || href.startsWith("#") || href.startsWith("/")) return href;
   const [pathPart = "", hash = ""] = href.split("#");
   if (pathPart === "") return href;

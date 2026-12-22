@@ -4,9 +4,11 @@
 #include <unity.h>
 
 #include <random>
+#include <string>
 #include <vector>
 
 #include "../support/fakes.h"
+#include "melophos_config.h"
 #include "monocypher-ed25519.h"
 #include "ota.h"
 #include "profilestore.h"
@@ -273,6 +275,79 @@ void test_urls_must_be_https_without_credentials() {
     TEST_ASSERT_FALSE(isHttpsUrl(nullptr));
 }
 
+void test_update_addresses_are_split_strictly() {
+    HttpsUrl u;
+    TEST_ASSERT_TRUE(parseHttpsUrl("https://updates.example.org/hub/manifest.bin", u));
+    TEST_ASSERT_EQUAL_STRING("updates.example.org", u.host);
+    TEST_ASSERT_EQUAL(443, u.port);
+    TEST_ASSERT_EQUAL_STRING("/hub/manifest.bin", u.path);
+    TEST_ASSERT_TRUE(parseHttpsUrl("https://a-b.example.org:8443/x?y=1", u));
+    TEST_ASSERT_EQUAL_STRING("a-b.example.org", u.host);
+    TEST_ASSERT_EQUAL(8443, u.port);
+    TEST_ASSERT_EQUAL_STRING("/x?y=1", u.path);
+    TEST_ASSERT_TRUE(parseHttpsUrl("https://host", u));
+    TEST_ASSERT_EQUAL_STRING("/", u.path);
+    TEST_ASSERT_TRUE(parseHttpsUrl("https://host:1/", u));
+    TEST_ASSERT_EQUAL(1, u.port);
+    TEST_ASSERT_TRUE(parseHttpsUrl("https://host:65535/", u));
+    TEST_ASSERT_EQUAL(65535, u.port);
+
+    // the longest host a DNS name allows is kept whole: four labels of 63, 63, 63 and 61 with three dots
+    std::string longest = std::string(63, 'a') + "." + std::string(63, 'b') + "." + std::string(63, 'c') + "." + std::string(61, 'd');
+    TEST_ASSERT_EQUAL(253, (int)longest.size());
+    TEST_ASSERT_TRUE(parseHttpsUrl(("https://" + longest + "/m").c_str(), u));
+    TEST_ASSERT_EQUAL_STRING(longest.c_str(), u.host);
+    // one more character is refused, where the old glue cut every host at 79 characters and connected anyway
+    TEST_ASSERT_FALSE(parseHttpsUrl(("https://" + longest + "e/m").c_str(), u));
+    std::string eighty = std::string(40, 'a') + "." + std::string(39, 'b');
+    TEST_ASSERT_TRUE(parseHttpsUrl(("https://" + eighty + "/m").c_str(), u));
+    TEST_ASSERT_EQUAL_STRING(eighty.c_str(), u.host);
+    TEST_ASSERT_FALSE(parseHttpsUrl(("https://" + std::string(64, 'a') + ".org/").c_str(), u));
+
+    const char *bad[] = {
+        "http://host/x",          "https://",            "https:///x",          "https://:443/x",
+        "https://host:/x",        "https://host:0/x",    "https://host:65536/x", "https://host:99999/x",
+        "https://host:123456/x",  "https://host:-1/x",   "https://host:+443/x", "https://host:44a/x",
+        "https://host: 443/x",    "https://host:443x",   "https://user@host/x", "https://user:pw@host/x",
+        "https://host:443@evil/", "https://[::1]/x",     "https://host?x",      "https://host#x",
+        "https://host/a b",       "https://host/a\tb",  "https://my_host.local/m",
+        "https://.host/x",        "https://host./x",     "https://ho..st/x",    "https://-host/x",
+        "https://host-/x",        "https://ho-.st/x",    "https://ho_st/x",     "https://host\\x",
+        "https://ho%2fst/x",      "https://host/\x01",  "ftps://host/x",       "https:/host/x"};
+    for (const char *s : bad) {
+        TEST_ASSERT_FALSE_MESSAGE(parseHttpsUrl(s, u), s);
+        TEST_ASSERT_FALSE_MESSAGE(isHttpsUrl(s), s);
+    }
+}
+
+// one scheme for the version: the config, the marker the signing tool reads and the helper all agree
+void test_the_version_scheme_and_the_marker_in_the_image() {
+    TEST_ASSERT_EQUAL_UINT32(100, versionNumberOf("0.1.0"));
+    TEST_ASSERT_EQUAL_UINT32(101, versionNumberOf("0.1.1"));
+    TEST_ASSERT_EQUAL_UINT32(10203, versionNumberOf("1.2.3"));
+    TEST_ASSERT_EQUAL_UINT32(999999999u, versionNumberOf("99999.99.99"));
+    const char *bad[] = {"", "1", "1.2", "1.2.3.4", "1.100.0", "1.0.100", "v1.2.3", "1.2.3-rc1", "1..3", "100000.0.0", " 1.2.3"};
+    for (const char *s : bad) {
+        TEST_ASSERT_EQUAL_UINT32_MESSAGE(0, versionNumberOf(s), s);
+    }
+    TEST_ASSERT_EQUAL_UINT32(0, versionNumberOf(nullptr));
+
+    // 0 is what versionNumberOf gives for a version the scheme cannot hold, so 0 on both sides is no agreement
+    TEST_ASSERT_TRUE_MESSAGE(versionNumberOf(MELOPHOS_FIRMWARE_VERSION) != 0u, "MELOPHOS_FIRMWARE_VERSION does not fit the scheme");
+    TEST_ASSERT_EQUAL_UINT32(versionNumberOf(MELOPHOS_FIRMWARE_VERSION), MELOPHOS_VERSION_NUMBER);
+    TEST_ASSERT_EQUAL_STRING("MELOPHOS-VERSION-NUMBER:101;", MELOPHOS_VERSION_MARKER(101));
+    const char *marker = MELOPHOS_VERSION_MARKER(MELOPHOS_VERSION_NUMBER);
+    const char *prefix = "MELOPHOS-VERSION-NUMBER:";
+    TEST_ASSERT_EQUAL(0, strncmp(marker, prefix, strlen(prefix)));
+    // the number must be plain decimal digits ending at the ';' the signing tool looks for: a 101u literal
+    // or an octal 0101 would put text there the tool cannot read
+    const char *digits = marker + strlen(prefix);
+    TEST_ASSERT_TRUE_MESSAGE(digits[0] >= '1' && digits[0] <= '9', "the version number must not start with 0");
+    char *after = nullptr;
+    TEST_ASSERT_EQUAL_UINT32(MELOPHOS_VERSION_NUMBER, (uint32_t)strtoul(digits, &after, 10));
+    TEST_ASSERT_EQUAL_STRING(";", after);
+}
+
 void test_run_update_end_to_end_and_each_network_failure() {
     auto img = makeImage(2500);
     auto m = makeManifest(img, 3);
@@ -288,6 +363,10 @@ void test_run_update_end_to_end_and_each_network_failure() {
         Rig r;
         TEST_ASSERT_EQUAL(UpdateError::BadUrl, runUpdate(r.updater, f, "http://u.example/manifest", "https://u.example/image", 1, 0, 0));
         TEST_ASSERT_EQUAL(UpdateError::BadUrl, runUpdate(r.updater, f, "https://u.example/manifest", "http://u.example/image", 1, 0, 0));
+        TEST_ASSERT_EQUAL(UpdateError::BadUrl, runUpdate(r.updater, f, "https://my_host.local/m", "https://u.example/image", 1, 0, 0));
+        // the message names what a good address looks like, not only the scheme
+        TEST_ASSERT_EQUAL_STRING("the update address must be https://host[:port]/path with a plain host name",
+                                 updateErrorText(UpdateError::BadUrl));
     }
     {
         Rig r;
@@ -497,6 +576,12 @@ void test_random_manifests_and_mutations_are_never_accepted() {
 void test_the_signing_tool_output_verifies_on_the_device_side() {
     const char *dir = getenv("MELOPHOS_SIGN_FIXTURE");
     if (!dir) {
+        // tools/check_signing.sh sets MELOPHOS_REQUIRE_SIGN_FIXTURE=1: there a missing fixture is a failure, never a
+        // quiet skip. only "1" counts, so 0 or an empty value leaves the skip as it is
+        const char *require = getenv("MELOPHOS_REQUIRE_SIGN_FIXTURE");
+        if (require && strcmp(require, "1") == 0) {
+            TEST_FAIL_MESSAGE("MELOPHOS_REQUIRE_SIGN_FIXTURE=1 but MELOPHOS_SIGN_FIXTURE is not set");
+        }
         TEST_IGNORE_MESSAGE("MELOPHOS_SIGN_FIXTURE not set: run tools/check_signing.sh");
     }
     auto readAll = [&](const char *name) {
@@ -540,6 +625,8 @@ int main() {
     RUN_TEST(test_calls_out_of_order_are_refused);
     RUN_TEST(test_keys_that_cannot_be_ours_are_refused_and_the_signature_code_passes_its_known_answer);
     RUN_TEST(test_urls_must_be_https_without_credentials);
+    RUN_TEST(test_update_addresses_are_split_strictly);
+    RUN_TEST(test_the_version_scheme_and_the_marker_in_the_image);
     RUN_TEST(test_run_update_end_to_end_and_each_network_failure);
     RUN_TEST(test_a_trial_is_confirmed_only_after_a_minute_of_continuous_health);
     RUN_TEST(test_a_trial_that_never_gets_healthy_rolls_back_and_remembers);

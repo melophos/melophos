@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { diffHands, getSong, normaliseCode, pairHub, putHands, resetHands, signIn, songNotes, uploadSong, type Link } from "./server";
+import { MAX_RETRY_AFTER_MS, check, diffHands, getSong, normaliseCode, pairHub, putHands, resetHands, retryAfterMs, signIn, songNotes, uploadSong, type Link } from "./server";
 
 const link: Link = { base: "https://own.example", token: "tok" };
 const json = (body: unknown, status = 200): Response => new Response(JSON.stringify(body), { status });
@@ -40,6 +40,21 @@ describe("pairing", () => {
   it("tidies a typed code", () => {
     expect(normaliseCode(" ab-cd ef\tgh ")).toBe("ABCDEFGH");
   });
+
+  // the server's answer to a name it will not store: a 422 whose detail is a list, as its request checks give it
+  const refusedName = (): Response => json({ detail: [{ type: "value_error", loc: ["body", "name"], msg: "Value error, the name holds a control character", input: "Piano\thub" }] }, 422);
+
+  it("says a refused hub name holds a character the server does not accept and never repeats the name", async () => {
+    const r = await pairHub(link, "ABCDEFGH", "Piano\thub", recorder([refusedName()]).fetch);
+    expect(r).toEqual({ ok: false, status: 422, reason: "The hub name holds a character the server does not accept, such as a tab or another invisible character. Type the name again." });
+    expect(JSON.stringify(r)).not.toContain("Piano");
+  });
+
+  it("keeps the server's own words for a 422 that explains itself and blames no name that was not sent", async () => {
+    expect(await pairHub(link, "ABCDEFGH", "Piano hub", recorder([json({ detail: "pairing is closed" }, 422)]).fetch)).toEqual({ ok: false, status: 422, reason: "The server refused what was sent. It said: pairing is closed" });
+    expect(await pairHub(link, "ABCDEFGH", null, recorder([refusedName()]).fetch)).toEqual({ ok: false, status: 422, reason: "The server refused what was sent." });
+    expect(await pairHub(link, "ABCDEFGH", " \t ", recorder([refusedName()]).fetch)).toEqual({ ok: false, status: 422, reason: "The server refused what was sent." });
+  });
 });
 
 describe("signing in", () => {
@@ -58,9 +73,22 @@ describe("signing in", () => {
 describe("songs and hands", () => {
   it("uploads the file as audio/midi with a title", async () => {
     const { fetch, calls } = recorder([json(song({ import_state: "queued" }), 202)]);
-    const r = await uploadSong(link, "My tune", new Uint8Array([1]), fetch);
-    expect(r).toMatchObject({ ok: true, value: { id: "abc", importState: "queued" } });
-    expect(calls[0]?.url).toBe("https://own.example/api/v1/songs?title=My+tune");
+    const r = await uploadSong(link, "My tune", new Uint8Array([1]), { confirmed: true }, fetch);
+    expect(r).toMatchObject({ ok: true, value: { id: "abc", importState: "queued", progress: null } });
+    expect(calls[0]?.url).toBe("https://own.example/api/v1/songs?title=My+tune&rights_confirmed=true");
+  });
+
+  it("sends nothing until the player confirms the right to use the music", async () => {
+    const { fetch, calls } = recorder([json(song(), 202)]);
+    const r = await uploadSong(link, "My tune", new Uint8Array([1]), { confirmed: false }, fetch);
+    expect(r).toEqual({ ok: false, status: null, reason: "Confirm that you have the right to use this music before it is sent." });
+    expect(calls).toEqual([]);
+  });
+
+  it("reads progress when the server gives it and works the same without it", async () => {
+    expect(await getSong(link, "abc", recorder([json(song({ import_state: "running", progress: 0.4 }))]).fetch)).toMatchObject({ ok: true, value: { importState: "running", progress: 0.4 } });
+    expect(await getSong(link, "abc", recorder([json(song({ import_state: "running" }))]).fetch)).toMatchObject({ ok: true, value: { importState: "running", progress: null } });
+    for (const bad of [-0.1, 1.5, "half", null]) expect(await getSong(link, "abc", recorder([json(song({ progress: bad }))]).fetch)).toMatchObject({ ok: true, value: { progress: null } });
   });
 
   it("reads every page of notes within a bound", async () => {
@@ -144,6 +172,49 @@ describe("taking data away", () => {
   });
 });
 
+describe("how long the server asks the Studio to wait", () => {
+  const busy = (status: number, retryAfter?: string): Response => new Response(JSON.stringify({ detail: "busy" }), { status, headers: retryAfter === undefined ? {} : { "Retry-After": retryAfter } });
+
+  it("passes a Retry-After in seconds on 429 and 503 through the reply", async () => {
+    expect(await getSong(link, "abc", recorder([busy(429, "120")]).fetch)).toMatchObject({ ok: false, status: 429, retryAfterMs: 120_000 });
+    expect(await getSong(link, "abc", recorder([busy(503, "2")]).fetch)).toMatchObject({ ok: false, status: 503, retryAfterMs: 2000 });
+  });
+
+  it("reads an HTTP date as the time left until then", () => {
+    const now = Date.parse("2026-12-21T10:00:00Z");
+    expect(retryAfterMs("Mon, 21 Dec 2026 10:01:30 GMT", now)).toBe(90_000);
+  });
+
+  it("cuts a very long wait to the most the Studio waits", async () => {
+    expect(await getSong(link, "abc", recorder([busy(429, "86400")]).fetch)).toMatchObject({ retryAfterMs: MAX_RETRY_AFTER_MS });
+    expect(MAX_RETRY_AFTER_MS).toBe(5 * 60_000);
+  });
+
+  it("treats a bad, empty, past or missing value as no wait at all", async () => {
+    const now = Date.parse("2026-12-21T10:00:00Z");
+    for (const bad of ["soon", "-5", "1.5", "", " ", "0", "Mon, 21 Dec 2026 09:59:00 GMT", "12abc"]) expect(retryAfterMs(bad, now), bad).toBeNull();
+    expect(retryAfterMs(null, now)).toBeNull();
+    for (const reply of [busy(429), busy(503, "soon")]) expect(await getSong(link, "abc", recorder([reply]).fetch)).not.toHaveProperty("retryAfterMs");
+  });
+
+  it("reads only whole seconds or the HTTP date shape, so text with a year in it is no wait at all", () => {
+    const now = Date.parse("2026-12-21T10:00:00Z");
+    // each of these is a date to a lenient parser, years ahead, which would have meant the longest wait
+    for (const loose of ["garbage 2099", "Dec 2099", "2099-01-01", "Thu, 1 Jan 2099 00:00:00 GMT", "thu, 01 jan 2099 00:00:00 gmt", "Thu, 01 Jan 2099 00:00:00 UTC", "Thu, 01 Jan 2099 00:00:00 GMT trailing"]) {
+      expect(retryAfterMs(loose, now), loose).toBeNull();
+    }
+    expect(retryAfterMs("Thu, 01 Jan 2099 00:00:00 GMT", now)).toBe(MAX_RETRY_AFTER_MS);
+    expect(retryAfterMs(" 30 ", now)).toBe(30_000);
+    // bare digits are whole seconds, never a year: 2099 s is longer than the cap
+    expect(retryAfterMs("2099", now)).toBe(MAX_RETRY_AFTER_MS);
+    expect(retryAfterMs("120", now)).toBe(120_000);
+  });
+
+  it("ignores Retry-After on any other answer", async () => {
+    for (const status of [400, 401, 404, 500]) expect(await getSong(link, "abc", recorder([busy(status, "30")]).fetch)).not.toHaveProperty("retryAfterMs");
+  });
+});
+
 describe("what the server says about itself", () => {
   it("says the server is busy when sign-in answers 503", async () => {
     expect(await signIn(link, "a@b.example", "pw", recorder([json({}, 503)]).fetch)).toMatchObject({ ok: false, reason: expect.stringMatching(/busy, try again in a moment/) });
@@ -159,5 +230,42 @@ describe("what the server says about itself", () => {
     const full = await accountUsage(link, recorder([json({ events_used: 100, events_limit: 100, storage_full: true })]).fetch);
     expect(full.ok && usageSentence(full.value)).toMatch(/storage is full.*not being recorded/);
     expect(await accountUsage(link, recorder([json({})]).fetch)).toMatchObject({ ok: false });
+  });
+});
+
+// a real redirect from a real server: the first answers 307 to the second, which records every request it gets.
+// a fetch that followed the 307 would send the sign-in body (the password) on to the second server
+describe("redirects", () => {
+  it("refuses a 307 and never sends the body to where it points", async () => {
+    const { createServer } = await import("node:http");
+    const seen: string[] = [];
+    const target = createServer((req, res) => {
+      let body = "";
+      req.on("data", (c: Buffer) => (body += c.toString()));
+      req.on("end", () => {
+        seen.push(`${req.method} ${req.url} ${body}`);
+        res.setHeader("Content-Type", "application/json");
+        res.end(JSON.stringify({ token: "STOLEN" }));
+      });
+    });
+    await new Promise<void>((r) => target.listen(0, "127.0.0.1", r));
+    const to = `http://127.0.0.1:${(target.address() as { port: number }).port}`;
+    const first = createServer((req, res) => {
+      req.resume();
+      res.statusCode = 307;
+      res.setHeader("Location", `${to}${req.url ?? "/"}`);
+      res.end();
+    });
+    await new Promise<void>((r) => first.listen(0, "127.0.0.1", r));
+    try {
+      const own: Link = { base: `http://127.0.0.1:${(first.address() as { port: number }).port}`, token: "tok" };
+      const r = await signIn(own, "a@b.example", "secret-password");
+      expect(r).toMatchObject({ ok: false, reason: expect.stringMatching(/does not follow a redirect/) });
+      expect(await check(own)).toMatchObject({ ok: false });
+      expect(seen).toEqual([]);
+    } finally {
+      await new Promise<void>((r) => first.close(() => r()));
+      await new Promise<void>((r) => target.close(() => r()));
+    }
   });
 });

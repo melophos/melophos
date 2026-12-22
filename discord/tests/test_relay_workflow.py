@@ -14,6 +14,7 @@ this module says so in a warning and skips as a whole. The checks that hold in b
 from __future__ import annotations
 
 import copy
+import json
 import re
 import shutil
 import subprocess
@@ -234,9 +235,18 @@ def test_ci_runs_the_discord_job_with_no_secret():
     job = ci["jobs"]["discord"]
     # a job may state its own permissions or inherit the workflow's, which is read-only for contents
     assert job.get("permissions") == {"contents": "read"}, "state the permission on the job itself, never inherit it"
-    text = (MONOREPO / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
-    block = text[text.index("  discord:") : text.index("  firmware:")]
-    assert "secrets." not in block
+    # every expression in the parsed job, so a secret in any step, env or input is found wherever the job sits in the
+    # file. the workflow env reaches every job, so it is read too. any form of the secrets context counts, in any case
+    scopes = {"jobs.discord": job, "env": ci.get("env") or {}}
+    leaks = [
+        where
+        for name, scope in scopes.items()
+        for where, value in walk(scope, name)
+        for expression in EXPRESSION.findall(value)
+        if re.search(r"\bsecrets\b", expression, re.IGNORECASE)
+    ]
+    assert not leaks, f"the discord job reads a secret at {leaks}"
+    assert "secrets" not in job, "the discord job passes secrets on"
     for step in job["steps"]:
         if "uses" in step:
             assert SHA_PIN.match(step["uses"])
@@ -249,10 +259,28 @@ def test_ci_runs_the_discord_job_with_no_secret():
         "serverkit check",
         "export-content --check",
         "npm ci",
-        "npm test",
-        "npm run typecheck",
+        "npm run verify",
     ):
         assert wanted in runs
+
+
+def test_the_worker_verify_runs_every_check_that_ci_relies_on():
+    # the CI job runs only `npm run verify` for the worker, so each check the workflow notes promise must be part of it
+    worker = ROOT / "worker"
+    scripts = json.loads((worker / "package.json").read_text(encoding="utf-8"))["scripts"]
+    parts = [part.strip() for part in scripts["verify"].split("&&")]
+    for wanted in (
+        "npm run content:check",
+        "npm run typecheck",
+        "npm run lint",
+        "npm run check:ids",
+        "npm test",
+        "npm run build",
+    ):
+        assert wanted in parts, f"{wanted} is missing from the worker's verify script"
+    # the build is the dry run, so it needs no account and deploys nothing
+    assert scripts["build"] == "node scripts/build.ts"
+    assert "--dry-run" in (worker / "scripts" / "build.ts").read_text(encoding="utf-8")
 
 
 def test_dependabot_watches_the_discord_folders():

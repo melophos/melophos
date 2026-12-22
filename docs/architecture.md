@@ -70,11 +70,11 @@ The hub is designed around an ESP32-S3 because it is a widely available chip tha
 
 ## Server
 
-- **FastAPI** exposes the HTTP API: accounts, hub pairing, sessions, songs, integrations and webhooks. There is no WebSocket and no push channel. A client asks for what it wants.
+- **FastAPI** exposes the HTTP API: accounts, hub pairing, sessions, songs, integrations, webhooks and rooms for remote lessons. There is no push channel for a player's data. A client asks for what it wants. The one WebSocket is the room route, which passes the connection messages of a remote lesson between two browsers and stores nothing.
 - **Postgres with TimescaleDB** stores sessions and every note event, in recorded migrations. Note events live in a hypertable because a single session can produce thousands of rows.
 - **Mosquitto** receives hub traffic on `melophos/<device_id>/<kind>` topics. The broker lets a hub publish only under its own id.
 - **The worker** reads its queues from the database and has no other service behind it. It delivers webhooks, scores sessions with the engine, reads uploaded MIDI files and tidies old rows.
-- **Integration modules** for Spotify linking and WLED exist and stay off until configured. Signed webhooks for finished sessions are built. Audio import and video import are not built and Home Assistant is only a description.
+- **Integration modules** for a Spotify learn list, WLED room lights and Home Assistant session events over MQTT exist and stay off until configured. Signed webhooks for finished sessions are built. Audio import and video import are not built.
 - **Prometheus and Grafana** are an optional monitoring profile.
 - **Deployment.** Every image in the compose file is pinned by digest. A release installs published images with an installer script. Until a release exists the stack is built on the machine. Backup and restore scripts are in the deploy folder. None of this has run on a home server of a player yet.
 
@@ -99,7 +99,7 @@ The reasoning behind each choice is recorded in [decisions.md](decisions.md).
 | Hub firmware | Host-tested, awaits a board | Three inputs (3.5 mm MIDI, USB-MIDI host and Bluetooth MIDI), the note bus, the practice modes, the LED renderer with its current cap, profiles in flash, session capture, MQTT publishing, pairing and signed updates | Audio input. A board to run it on |
 | Hub board | Designed, not yet made | The schematic, the four-layer layout, the power input simulation and renders | A manufactured board |
 | LED bars | Designed, not yet made | The octave bar and four end bars, laid out, with renders | A made bar |
-| Server | Built | Accounts, hub pairing, sessions and note events in Postgres, the MQTT subscriber, the song library with a MIDI reader, signed webhooks and the worker | Audio and video import, a finished Spotify list, room lights and Home Assistant |
+| Server | Built | Accounts, hub pairing, sessions and note events in Postgres, the MQTT subscriber, the song library with a MIDI reader, signed webhooks, the worker, the room route for remote lessons and the Spotify, room light and Home Assistant modules | Audio and video import. Spotify, room lights and Home Assistant tried with a real account, real lights and a real Home Assistant |
 | Scoring engine | In progress | `score` and `follow` in Rust with a WebAssembly build and a Python module. The follower treats each hand as its own line with one shared tempo and has a not judged verdict for a press it cannot place | Fixing the limits listed in [scoring.md](scoring.md). Real players: not yet checked |
 | Studio | Partly built | Practice, progress, a library, MIDI import, hand correction, settings, offline use, install and the optional link to a server | Screens for the hub. A check against a real server. A check by a person who uses a screen reader: not yet checked |
 | Client | Built | A Python client and a hub simulator | |

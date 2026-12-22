@@ -9,6 +9,9 @@ namespace melophos {
 
 // appends into a caller-owned buffer and never writes past it. A write that
 // does not fit sets overflow and leaves the buffer a valid, shorter string.
+// Once it has overflowed nothing more is written, so the buffer is always a
+// prefix of the whole text: a short write after a long one that did not fit
+// would otherwise close the gap and read as a plausible but wrong value.
 class TextOut {
    public:
     TextOut(char *buffer, size_t capacity) : buf_(buffer), cap_(capacity) {
@@ -17,6 +20,9 @@ class TextOut {
         }
     }
     void raw(const char *s) {
+        if (over_) {
+            return;
+        }
         size_t n = strlen(s);
         if (len_ + n + 1 > cap_) {
             over_ = true;
@@ -51,6 +57,8 @@ class TextOut {
     }
     size_t length() const { return len_; }
     bool overflowed() const { return over_; }
+    // cuts the text back to its first `to` bytes. The overflow mark stays set, so after an overflow a rewind can
+    // only shorten the text and nothing more is written: the buffer stays a prefix of the whole text
     void rewind(size_t to) {
         if (to <= len_ && cap_) {
             len_ = to;

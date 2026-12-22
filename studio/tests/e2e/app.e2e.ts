@@ -273,6 +273,24 @@ test("progress charts: labelled axes, a table behind each and a plain note when 
   expect(await axe(page)).toBe("");
 });
 
+test("nothing on a short page moves when the offline note arrives", async ({ page }) => {
+  // the Lighthouse budget for layout shift is 0.02. an empty Progress page fits the screen, so its footer is in view
+  await page.setViewportSize({ width: 412, height: 823 });
+  await page.addInitScript(() => {
+    (window as unknown as { shifts: number[] }).shifts = [];
+    new PerformanceObserver((list) => {
+      for (const e of list.getEntries()) (window as unknown as { shifts: number[] }).shifts.push((e as unknown as { value: number }).value);
+    }).observe({ type: "layout-shift", buffered: true });
+  });
+  await page.goto("/#/progress");
+  await expect(page.getByText("Nothing to show yet")).toBeVisible();
+  const before = await page.locator(".shell-foot").boundingBox();
+  await expect(page.getByTestId("offline-ready")).toBeVisible({ timeout: 15_000 });
+  await page.waitForTimeout(300);
+  expect((await page.locator(".shell-foot").boundingBox())?.y).toBe(before?.y);
+  expect(await page.evaluate(() => (window as unknown as { shifts: number[] }).shifts.reduce((a, b) => a + b, 0))).toBeLessThan(0.02);
+});
+
 test("one session says there is too little for a line", async ({ page }) => {
   await open(page, "/practise/twinkle");
   await expect(page.locator(".practice[data-engine=ready]")).toBeVisible({ timeout: 10_000 });
@@ -309,6 +327,244 @@ test("the connection flow reaches every state with a fake MIDI access", async ({
   await expect(state).toHaveAttribute("data-state", "lost");
   await page.evaluate(() => (window as unknown as { __midi: { plug: (n: string) => void } }).__midi.plug("Test keys"));
   await expect(state).toHaveAttribute("data-state", "connected");
+});
+
+// a fake MIDI access the page can plug a keyboard into and send notes through
+async function fakeMidi(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    const inputs = new Map<string, { name: string; state: string; onmidimessage: unknown }>();
+    const access: { inputs: Map<string, unknown>; onstatechange: (() => void) | null } = { inputs, onstatechange: null };
+    (window as unknown as { __midi: unknown }).__midi = {
+      plug: (name: string) => { inputs.set(name, { name, state: "connected", onmidimessage: null }); access.onstatechange?.(); },
+      send: (name: string, bytes: number[]) => (inputs.get(name)!.onmidimessage as (e: unknown) => void)?.({ data: new Uint8Array(bytes), timeStamp: performance.now() }),
+    };
+    Object.defineProperty(navigator, "requestMIDIAccess", { value: () => Promise.resolve(access), configurable: true });
+  });
+}
+const plug = (page: Page): Promise<void> => page.evaluate(() => (window as unknown as { __midi: { plug: (n: string) => void } }).__midi.plug("Test keys"));
+const key = (page: Page, note: number): Promise<void> => page.evaluate((n) => (window as unknown as { __midi: { send: (k: string, b: number[]) => void } }).__midi.send("Test keys", [0x90, n, 90]), note);
+
+test("the Devices page announces the connection and calibration and keeps focus on connecting from the keyboard", async ({ page }) => {
+  test.setTimeout(90_000);
+  await fakeMidi(page);
+  await open(page, "/devices");
+  const section = page.getByTestId("connection");
+  // the connection state is a live region from the start, so a change is read out without moving focus
+  await expect(section.getByRole("status").filter({ hasText: "No keyboard is connected yet" })).toHaveCount(1);
+  // the player presses Connect from the keyboard. the button changes to Look again and keeps focus
+  await page.getByRole("button", { name: "Connect a keyboard" }).focus();
+  await page.keyboard.press("Enter");
+  await expect(section.getByRole("status").filter({ hasText: "Allowed, but no keyboard was found" })).toHaveCount(1);
+  await expect(page.getByRole("button", { name: "Look again" })).toBeFocused();
+  // the keyboard is plugged in: the button goes and focus moves to the section's heading, which is not the sentence
+  // being read out, so the new state is heard once
+  await plug(page);
+  await expect(section.getByRole("status").filter({ hasText: "Connected: Test keys." })).toHaveCount(1);
+  await expect(page.getByRole("button", { name: "Look again" })).toHaveCount(0);
+  await expect(section.getByRole("heading", { name: "MIDI keyboard" })).toBeFocused();
+  // the sentence that asks for a key is on the page once
+  await expect(page.getByText("Press any key to check it.")).toHaveCount(1);
+  await key(page, 61);
+  await expect(page.getByTestId("last-key")).toHaveText("Last key: C♯4.");
+  // the shown last key is not itself a live region. the read-out is the separate one tested below
+  await expect(page.getByTestId("last-key")).not.toHaveAttribute("role", "status");
+  for (const scheme of ["light", "dark"] as const) {
+    await page.emulateMedia({ colorScheme: scheme, forcedColors: "none" });
+    expect(await axe(page), scheme).toBe("");
+  }
+  await page.emulateMedia({ colorScheme: "light", forcedColors: "active" });
+  expect(await axe(page), "forced colours").toBe("");
+  await page.emulateMedia({ forcedColors: "none" });
+  // a calibration started from the keyboard with no taps fails, says so in a live region and gives focus back to its button
+  const calibration = page.getByTestId("calibration");
+  const calStatus = calibration.getByRole("status");
+  await expect(calStatus).toHaveCount(1);
+  const start = calibration.getByRole("button", { name: "Start calibration" });
+  await start.focus();
+  await page.keyboard.press("Enter");
+  await expect(calStatus).toContainText("That did not work", { timeout: 20_000 });
+  await expect(start).toBeFocused();
+  // after a calibration the keyboard still reports its keys
+  await key(page, 64);
+  await expect(page.getByTestId("last-key")).toHaveText("Last key: E4.");
+  expect(await axe(page)).toBe("");
+});
+
+test("the last key is read out once the playing pauses and the same key again after a fresh pause", async ({ page }) => {
+  await fakeMidi(page);
+  await page.clock.install();
+  await open(page, "/devices");
+  await page.getByRole("button", { name: "Connect a keyboard" }).click();
+  await plug(page);
+  await expect(page.getByTestId("connection").locator(".state-line")).toHaveAttribute("data-state", "connected");
+  const announcer = page.getByTestId("last-key-announcer");
+  await expect(announcer).toHaveAttribute("role", "status");
+  // every text the region takes on, each time it changes to something
+  await page.evaluate(() => {
+    const el = document.querySelector("[data-testid=last-key-announcer]")!;
+    const said: string[] = [];
+    let before = el.textContent ?? "";
+    new MutationObserver(() => {
+      const now = el.textContent ?? "";
+      if (now !== before && now !== "") said.push(now);
+      before = now;
+    }).observe(el, { childList: true, characterData: true, subtree: true });
+    (window as unknown as { said: string[] }).said = said;
+  });
+  const said = (): Promise<string[]> => page.evaluate(() => (window as unknown as { said: string[] }).said);
+  await page.clock.pauseAt(new Date(Date.now() + 60_000));
+  // 20 notes 100 ms apart: the shown key follows at once, nothing is read out while the playing goes on
+  const notes = Array.from({ length: 20 }, (_, i) => 60 + (i % 12));
+  for (const n of notes) {
+    await key(page, n);
+    await page.clock.runFor(100);
+  }
+  await expect(page.getByTestId("last-key")).toHaveText("Last key: G4.");
+  expect(await said()).toEqual([]);
+  await page.clock.runFor(600);
+  await expect.poll(said).toEqual(["Last key: G4."]);
+  // the same key once more, after a pause: it is read out again
+  await key(page, 67);
+  await page.clock.runFor(100);
+  expect(await said()).toEqual(["Last key: G4."]);
+  await page.clock.runFor(600);
+  await expect.poll(said).toEqual(["Last key: G4.", "Last key: G4."]);
+});
+
+test("a keyboard that connects while the page is scrolled moves neither the page nor focus", async ({ page }) => {
+  await fakeMidi(page);
+  await page.setViewportSize({ width: 390, height: 500 });
+  await open(page, "/devices");
+  // a click that gives the button no focus (as in Firefox and Safari on macOS). focus is left on the page itself
+  await page.getByRole("button", { name: "Connect a keyboard" }).dispatchEvent("click");
+  await expect(page.getByRole("button", { name: "Look again" })).toBeVisible();
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  // the player has scrolled down to calibration, so the connection panel is above the screen
+  const heading = page.getByRole("heading", { name: "Input calibration" });
+  await page.evaluate(() => {
+    const h = [...document.querySelectorAll("h2")].find((e) => e.textContent === "Input calibration")!;
+    window.scrollTo(0, h.getBoundingClientRect().top + window.scrollY - 20);
+  });
+  expect(await page.evaluate(() => document.querySelector("[data-testid=connection]")!.getBoundingClientRect().bottom)).toBeLessThan(0);
+  const before = (await heading.boundingBox())!.y;
+  await plug(page);
+  await expect(page.getByTestId("connection").locator(".state-line")).toHaveAttribute("data-state", "connected");
+  await page.waitForTimeout(300);
+  // what is on screen stays where it was (the browser keeps it in place while the panel above gets shorter)
+  expect(Math.abs((await heading.boundingBox())!.y - before)).toBeLessThanOrEqual(1);
+  expect(await page.evaluate(() => document.activeElement === document.body)).toBe(true);
+});
+
+// a browser whose permission prompt stays open until the test answers it, with keyboards that can be plugged and pulled
+async function heldMidi(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    const inputs = new Map<string, { name: string; state: string; onmidimessage: unknown }>();
+    const access: { inputs: Map<string, unknown>; onstatechange: (() => void) | null } = { inputs, onstatechange: null };
+    let answer: (() => void) | null = null;
+    (window as unknown as { __midi: unknown }).__midi = {
+      answer: () => answer?.(),
+      plug: (name: string) => { inputs.set(name, { name, state: "connected", onmidimessage: null }); access.onstatechange?.(); },
+      pull: (name: string) => { inputs.delete(name); access.onstatechange?.(); },
+      send: (name: string, bytes: number[]) => (inputs.get(name)!.onmidimessage as (e: unknown) => void)?.({ data: new Uint8Array(bytes), timeStamp: performance.now() }),
+    };
+    Object.defineProperty(navigator, "requestMIDIAccess", { value: () => new Promise((resolve) => (answer = () => resolve(access))), configurable: true });
+  });
+}
+type Held = { answer: () => void; plug: (n: string) => void; pull: (n: string) => void };
+const held = (page: Page, act: "answer" | "plug" | "pull"): Promise<void> =>
+  page.evaluate((a) => {
+    const m = (window as unknown as { __midi: Held }).__midi;
+    if (a === "answer") m.answer();
+    else m[a]("Test keys");
+  }, act);
+const focusedName = (page: Page): Promise<string> => page.evaluate(() => (document.activeElement === document.body ? "body" : `${document.activeElement?.tagName} ${document.activeElement?.textContent?.trim()}`));
+
+test("with focus on the button, a keyboard plugged in while the page is scrolled moves focus to the heading and not the page", async ({ page }) => {
+  await fakeMidi(page);
+  await page.setViewportSize({ width: 390, height: 500 });
+  await open(page, "/devices");
+  await page.getByRole("button", { name: "Connect a keyboard" }).focus();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("button", { name: "Look again" })).toBeFocused();
+  // scrolling keeps focus on the button while the connection panel goes above the screen
+  const heading = page.getByRole("heading", { name: "Input calibration" });
+  await page.evaluate(() => {
+    const h = [...document.querySelectorAll("h2")].find((e) => e.textContent === "Input calibration")!;
+    window.scrollTo(0, h.getBoundingClientRect().top + window.scrollY - 20);
+  });
+  await expect(page.getByRole("button", { name: "Look again" })).toBeFocused();
+  const before = (await heading.boundingBox())!.y;
+  await plug(page);
+  await expect(page.getByTestId("connection").getByRole("heading", { name: "MIDI keyboard" })).toBeFocused();
+  await page.waitForTimeout(300);
+  expect(Math.abs((await heading.boundingBox())!.y - before)).toBeLessThanOrEqual(1);
+});
+
+test("someone who tabs away while the browser asks keeps their place when the answer comes", async ({ page }) => {
+  await heldMidi(page);
+  await open(page, "/devices");
+  await page.getByRole("button", { name: "Connect a keyboard" }).focus();
+  await page.keyboard.press("Enter");
+  await expect(page.getByTestId("connection").locator(".state-line")).toHaveAttribute("data-state", "asking");
+  await page.keyboard.press("Tab");
+  const away = await focusedName(page);
+  expect(away).not.toBe("body");
+  await held(page, "plug");
+  await held(page, "answer");
+  await expect(page.getByTestId("connection").locator(".state-line")).toHaveAttribute("data-state", "connected");
+  await page.waitForTimeout(300);
+  expect(await focusedName(page)).toBe(away);
+});
+
+test("an old visit to the button never moves focus later and a pulled keyboard takes its last key with it", async ({ page }) => {
+  await heldMidi(page);
+  await open(page, "/devices");
+  await page.getByRole("button", { name: "Connect a keyboard" }).focus();
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("Tab");
+  await held(page, "plug");
+  await held(page, "answer");
+  const line = page.getByTestId("connection").locator(".state-line");
+  await expect(line).toHaveAttribute("data-state", "connected");
+  await page.evaluate(() => (window as unknown as { __midi: { send: (k: string, b: number[]) => void } }).__midi.send("Test keys", [0x90, 61, 90]));
+  await expect(page.getByTestId("last-key")).toHaveText("Last key: C♯4.");
+  await expect(page.getByTestId("last-key-announcer")).toHaveText("Last key: C♯4.");
+  // the player has moved on and focus is now on the page itself
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  expect(await focusedName(page)).toBe("body");
+  await held(page, "pull");
+  await expect(line).toHaveAttribute("data-state", "lost");
+  await page.waitForTimeout(300);
+  expect(await focusedName(page)).toBe("body");
+  await expect(page.getByTestId("last-key")).toHaveCount(0);
+  await expect(page.getByTestId("last-key-announcer")).toHaveText("");
+  // the same keyboard back again starts with no key shown, not the one from before it went
+  await held(page, "plug");
+  await expect(line).toHaveAttribute("data-state", "connected");
+  await expect(page.getByTestId("last-key")).toHaveCount(0);
+});
+
+test("a calibration that fails again is read out again", async ({ page }) => {
+  // a browser with no sound fails at once, every time
+  await page.addInitScript(() => Object.defineProperty(window, "AudioContext", { value: undefined, configurable: true }));
+  await open(page, "/devices");
+  const calibration = page.getByTestId("calibration");
+  const status = calibration.getByRole("status");
+  await page.evaluate(() => {
+    const el = document.querySelector("[data-testid=calibration-status]")!;
+    const said: string[] = [];
+    new MutationObserver(() => said.push(el.textContent ?? "")).observe(el, { childList: true, characterData: true, subtree: true });
+    (window as unknown as { said: string[] }).said = said;
+  });
+  const start = calibration.getByRole("button", { name: "Start calibration" });
+  await start.click();
+  await expect(status).toContainText("That did not work");
+  const first = await status.textContent();
+  await start.click();
+  await expect.poll(async () => status.textContent()).not.toBe(first);
+  await expect(status).toContainText("That did not work");
+  const changes = await page.evaluate(() => (window as unknown as { said: string[] }).said.filter((t) => t !== ""));
+  expect(new Set(changes).size).toBe(2);
 });
 
 test("the browser has no MIDI: a plain explanation and a working path", async ({ page }) => {

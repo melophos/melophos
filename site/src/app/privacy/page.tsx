@@ -21,7 +21,7 @@ export default function Privacy() {
         <h2 id="short">In short</h2>
         <ul>
           <li>This site has no accounts, no analytics, no cookies, no advertising and no third-party scripts, fonts or images. It stores one value in your browser and only if you choose a theme.</li>
-          <li>The Studio app keeps your sessions, imported pieces, settings and an offline copy of its own files in your browser. It is built to send something over the network only to a server address that you type in yourself, apart from loading its own files from its host. That is marked Not yet checked below.</li>
+          <li>The Studio app keeps your sessions, imported pieces, settings and an offline copy of its own files in your browser. It is built to send something over the network only to a server address that you type in yourself, apart from loading its own files from its host and, in a room you join, connecting straight to the other person's browser. That is marked Not yet checked below.</li>
           <li>The host of this site, Cloudflare, sees each request for a page under its own policy.</li>
           <li>
             Our Discord community server keeps a private moderation log for 12 months. <a href="/docs/community-privacy/">Community server privacy</a> has the detail.
@@ -45,7 +45,7 @@ export default function Privacy() {
       <section className="section prose" aria-labelledby="studio">
         <h2 id="studio">The Studio app</h2>
         <p>
-          The Studio is a separate app at app.melophos.com. Its files and its updates are served by <span className="placeholder">{placeholder("studioHost")}</span>, which receives the request for each file in the same way as the host of this site. The Studio runs in your browser. When you connect a MIDI keyboard your browser asks your permission. The notes you play are used on the page to light the keys and check your playing.
+          The Studio is a separate app at app.melophos.com. Its files and its updates are served by <span className="placeholder">{placeholder("studioHost")}</span>, which receives the request for each file in the same way as the host of this site. The Studio runs in your browser. When you connect a MIDI keyboard your browser asks your permission. The notes you play are used on the page to light the keys and check your playing. When you connect a hub by its USB cable your browser asks which port to use and the Studio sends that hub only the commands that list, choose, add and remove its instrument profiles. If you choose a MIDI output for guide notes, the notes to play next go to that device and nowhere else.
         </p>
         <h3>What the Studio keeps on your device</h3>
         <p><Status status={studioClaim("stores-in-browser").kind} /> {studioClaim("stores-in-browser").text}</p>
@@ -55,6 +55,9 @@ export default function Privacy() {
         <p><Status status={studioClaim("network").kind} /> {studioClaim("network").text}</p>
         <p><Status status={studioClaim("own-server").kind} /> {studioClaim("own-server").text}</p>
         <p>That server is yours. We do not run it and we do not receive what it holds. If someone else runs the server you type in, they receive what the Studio sends and their own privacy notice applies.</p>
+        <h3>Rooms</h3>
+        <p><Status status={studioClaim("rooms").kind} /> {studioClaim("rooms").text}</p>
+        <p>In a room your browser and the other person's connect directly, so each learns the other's network address. Only the keys pressed and short timing checks travel between them. Making a room is a request to the server you link, signed in with your account. That server chooses the room's name. Joining by the link sends nothing but the room's name to the same server. The server passes the messages that let the two browsers find each other and keeps none of them. Join a room only with someone you would share your network address with.</p>
         <h3>Spoken note names</h3>
         <p><Status status={studioClaim("spoken-voice").kind} /> {studioClaim("spoken-voice").text}</p>
       </section>

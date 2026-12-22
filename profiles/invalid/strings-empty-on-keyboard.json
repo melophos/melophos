@@ -1,0 +1,1 @@
+{ "id": "keys-empty-strings", "name": "Keyboard with an empty strings list", "type": "keyboard", "notes": { "lowest": 21, "highest": 108 }, "geometry": { "white_key_mm": 23.5 }, "strings": [], "leds": { "layout": "per-key" } }

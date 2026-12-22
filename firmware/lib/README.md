@@ -14,7 +14,7 @@ Modules with no Arduino or ESP-IDF dependency, so they build and run on the deve
 | [`practice/`](practice/) | The Melody, Rhythm and Listen engine, the light renderer with its second signals and the current ceiling the output guard (flash limit and current ceiling at the sink) and the loop that ties them to the note bus |
 | [`encoder/`](encoder/) | The rotary encoder: a quadrature decoder with detents, a debounced switch with press and long press and a short event queue that drops the oldest. Awaits a board |
 | [`buzzer/`](buzzer/) | The buzzer driver: off by default, longest sound, least gap, duty limit, never driven when a build claims the pin for JTAG. Awaits a board |
-| [`inlet/`](inlet/) | Whether the DC inlet is present, from SENSE_5V and the provisional SENSE_VIN |
+| [`inlet/`](inlet/) | Whether the DC inlet is present, from SENSE_5V and, where fitted, SENSE_VIN. The SENSE_VIN pin is final. Only its thresholds are provisional |
 | [`audiogate/`](audiogate/) | Audio input only while the DC inlet is present |
 | [`netctl/`](netctl/) | The network task's decisions: pairing, when to connect, the boot counter and recovery |
 | [`factoryreset/`](factoryreset/) | What a factory reset erases |

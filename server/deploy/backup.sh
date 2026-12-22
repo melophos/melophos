@@ -31,7 +31,10 @@ envval() { # key
 }
 pguser="$(envval POSTGRES_USER)"
 pgdb="$(envval POSTGRES_DB)"
-[ -n "$pguser" ] && [ -n "$pgdb" ] || { echo "POSTGRES_USER and POSTGRES_DB must be set in .env" >&2; exit 1; }
+if [ -z "$pguser" ] || [ -z "$pgdb" ]; then
+    echo "POSTGRES_USER and POSTGRES_DB must be set in .env" >&2
+    exit 1
+fi
 
 # the recipient is a public key or the path of a file of them. It is quoted wherever it is used, so a path with a space works
 age_encrypt() { if [ -f "$recipient" ]; then age -R "$recipient"; else age -r "$recipient"; fi; }

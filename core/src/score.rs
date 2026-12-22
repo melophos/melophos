@@ -193,8 +193,10 @@ impl Free {
 
 #[allow(clippy::cast_precision_loss)]
 fn ratio(numerator: u64, denominator: u64) -> f32 {
-    // both values stay below 2^24 under the limits, so each converts exactly
-    // and the one division is correctly rounded on every target
+    // the counts stay below 2^24 under the limits and convert exactly. the sum
+    // of timing errors can pass 2^24 (see huge_errors) and is rounded to the
+    // nearest f32 first. both steps are IEEE 754 round to nearest, even on a
+    // tie, so every target gives the same bits
     numerator as f32 / denominator as f32
 }
 

@@ -39,7 +39,10 @@ line_for() { # key, example value: the line to write
 
 if [ "${1:-}" = "--complete" ]; then
     target="${2:?usage: generate-env.sh --complete FILE}"
-    [ -f "$target" ] && [ ! -L "$target" ] || { echo "$target is not a plain file" >&2; exit 1; }
+    if [ ! -f "$target" ] || [ -L "$target" ]; then
+        echo "$target is not a plain file" >&2
+        exit 1
+    fi
     umask 077
     while IFS= read -r line; do
         case "$line" in

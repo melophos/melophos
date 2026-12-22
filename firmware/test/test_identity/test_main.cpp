@@ -2,7 +2,9 @@
 #include <string.h>
 #include <unity.h>
 
+#include <algorithm>
 #include <string>
+#include <vector>
 
 #include "../support/fakes.h"
 #include "identity.h"
@@ -568,6 +570,176 @@ void test_an_aux_length_that_cannot_be_read_back_says_the_stored_value_is_unconf
     TEST_ASSERT_EQUAL_STRING("90", kv.data["aux_len"].c_str());  // the write did land
 }
 
+// what tls_transport decides after a handshake: no peer certificate fails closed, the authority's dates alone never pass
+void test_the_presented_chain_fails_closed_without_a_peer_certificate_or_an_authority() {
+    CertValidity v{CertTime{2026, 1, 1, 0, 0, 0}, CertTime{2027, 1, 1, 0, 0, 0}};
+    CertValidity expired{CertTime{2020, 1, 1, 0, 0, 0}, CertTime{2021, 1, 1, 0, 0, 0}};
+    int64_t now = certEpoch(v.notBefore) + 100;
+    CertValidity ca[1] = {v};
+    CertValidity leaf[2] = {v, v};
+    TEST_ASSERT_TRUE(checkPresented(leaf, 2, ca, 1, now) == CertCheck::Ok);
+    TEST_ASSERT_TRUE(checkPresented(nullptr, 0, ca, 1, now) == CertCheck::NoPeer);  // the authority's dates alone are not enough
+    TEST_ASSERT_TRUE(checkPresented(leaf, 0, ca, 1, now) == CertCheck::NoPeer);
+    TEST_ASSERT_TRUE(checkPresented(leaf, 2, nullptr, 0, now) == CertCheck::NoAuthority);
+    TEST_ASSERT_TRUE(checkPresented(leaf, 2, ca, 1, 0) == CertCheck::NoClock);
+    CertValidity badLeaf[2] = {v, expired};
+    TEST_ASSERT_TRUE(checkPresented(badLeaf, 2, ca, 1, now) == CertCheck::Expired);
+    CertValidity badCa[1] = {expired};
+    TEST_ASSERT_TRUE(checkPresented(leaf, 2, badCa, 1, now) == CertCheck::Expired);
+    CertValidity many[11] = {v, v, v, v, v, v, v, v, v, v, v};
+    TEST_ASSERT_TRUE(checkPresented(many, 11, ca, 1, now) == CertCheck::Malformed);  // too long a chain is refused
+    TEST_ASSERT_TRUE(checkPresented(leaf, 2, many, 11, now) == CertCheck::Malformed);  // and too long an authority
+    TEST_ASSERT_NOT_NULL(strstr(certCheckText(CertCheck::NoPeer), "refused"));
+    TEST_ASSERT_NOT_NULL(strstr(certCheckText(CertCheck::NoAuthority), "refused"));
+}
+
+void test_a_reply_body_is_kept_only_while_it_fits() {
+    char buf[8];
+    BoundedBody b(buf, sizeof buf);
+    TEST_ASSERT_TRUE(b.announcedFits(-1));
+    TEST_ASSERT_TRUE(b.announcedFits(7));
+    TEST_ASSERT_FALSE(b.announcedFits(8));  // the terminating zero needs a byte
+    TEST_ASSERT_TRUE(b.add((const uint8_t *)"abc", 3));
+    TEST_ASSERT_TRUE(b.add((const uint8_t *)"defg", 4));
+    TEST_ASSERT_EQUAL_STRING("abcdefg", buf);
+    TEST_ASSERT_FALSE(b.add((const uint8_t *)"h", 1));
+    TEST_ASSERT_TRUE(b.overflowed());
+    TEST_ASSERT_FALSE(b.add((const uint8_t *)"", 0));  // refused for good once it overflowed
+    TEST_ASSERT_EQUAL(7, (int)b.length());
+    char big[512];
+    BoundedBody huge(big, sizeof big);
+    static uint8_t chunk[4096];
+    memset(chunk, 'x', sizeof chunk);
+    TEST_ASSERT_FALSE(huge.add(chunk, sizeof chunk));  // one long read cannot run past the buffer
+    TEST_ASSERT_EQUAL(0, (int)huge.length());
+    TEST_ASSERT_FALSE(b.announcedFits(-5));  // not a length at all
+    BoundedBody z(buf, 0);
+    TEST_ASSERT_FALSE(z.add((const uint8_t *)"a", 1));
+    TEST_ASSERT_FALSE(z.announcedFits(0));
+}
+
+// a reply body that arrives in parts at given times. pause() is the board's delay(1): time moves a millisecond
+struct ScriptedBody : public BodySource {
+    FakeClock &clock;
+    struct Part {
+        uint32_t at;
+        std::string bytes;
+    };
+    std::vector<Part> parts;
+    size_t next = 0, offset = 0;
+    bool closesAtEnd = true;  // the server closes once it has sent every part
+    int pauses = 0, reads = 0;
+    explicit ScriptedBody(FakeClock &c) : clock(c) {}
+    size_t ready() override { return next < parts.size() && clock.now >= parts[next].at ? parts[next].bytes.size() - offset : 0; }
+    size_t read(uint8_t *out, size_t cap) override {
+        reads++;
+        size_t n = std::min(cap, ready());
+        if (n > 0) {
+            memcpy(out, parts[next].bytes.data() + offset, n);
+        }
+        offset += n;
+        if (next < parts.size() && offset == parts[next].bytes.size()) {
+            next++;
+            offset = 0;
+        }
+        return n;
+    }
+    bool open() override { return !(closesAtEnd && next >= parts.size()); }
+    void pause() override {
+        pauses++;
+        clock.advance(1);
+    }
+};
+
+// the body of every HTTPS API reply has the same limits: 5 s without a byte or 10 s in all, refused whole when it
+// does not fit and never waited for when the reply has none
+void test_a_reply_body_has_an_idle_and_a_total_time_limit() {
+    char buf[64];
+    {  // no body: no wait at all, whatever the server does next
+        for (int status : {204, 304, 100}) {
+            FakeClock clock;
+            ScriptedBody src(clock);
+            src.closesAtEnd = false;  // a server that keeps the connection open
+            BoundedBody body(buf, sizeof buf);
+            TEST_ASSERT_TRUE(readReplyBody(src, clock, body, status, -1, false) == BodyRead::Ok);
+            TEST_ASSERT_EQUAL(0, src.pauses);
+            TEST_ASSERT_EQUAL(0, (int)clock.now);
+        }
+        FakeClock clock;
+        ScriptedBody src(clock);
+        src.closesAtEnd = false;
+        BoundedBody body(buf, sizeof buf);
+        TEST_ASSERT_TRUE(readReplyBody(src, clock, body, 200, 0, false) == BodyRead::Ok);  // Content-Length: 0
+        TEST_ASSERT_EQUAL(0, src.pauses);
+    }
+    {  // the announced length arrives in parts: read as it comes and never past its end (the server sent more in
+       // the same part), done without waiting for the close
+        FakeClock clock;
+        ScriptedBody src(clock);
+        src.parts = {{0, "{\"paired\":"}, {300, "true}extra"}};
+        src.closesAtEnd = false;
+        BoundedBody body(buf, sizeof buf);
+        TEST_ASSERT_TRUE(readReplyBody(src, clock, body, 200, 15, false) == BodyRead::Ok);
+        TEST_ASSERT_EQUAL_STRING("{\"paired\":true}", buf);
+        TEST_ASSERT_EQUAL(300, (int)clock.now);
+    }
+    {  // no length announced: the body ends when the server closes (the request asks it to)
+        FakeClock clock;
+        ScriptedBody src(clock);
+        src.parts = {{0, "{}"}};
+        BoundedBody body(buf, sizeof buf);
+        TEST_ASSERT_TRUE(readReplyBody(src, clock, body, 200, -1, false) == BodyRead::Ok);
+        TEST_ASSERT_EQUAL_STRING("{}", buf);
+    }
+    {  // a stall: five bytes, then nothing on an open connection
+        FakeClock clock;
+        ScriptedBody src(clock);
+        src.parts = {{0, "{\"pai"}};
+        src.closesAtEnd = false;
+        BoundedBody body(buf, sizeof buf);
+        TEST_ASSERT_TRUE(readReplyBody(src, clock, body, 200, 15, false) == BodyRead::Stalled);
+        TEST_ASSERT_EQUAL((int)kBodyIdleMs, (int)clock.now);
+    }
+    {  // a drip that never idles (a byte every 4 s) still ends at 10 s in all
+        FakeClock clock;
+        ScriptedBody src(clock);
+        for (uint32_t t = 0; t < 40000; t += 4000) {
+            src.parts.push_back({t, "x"});
+        }
+        src.closesAtEnd = false;
+        BoundedBody body(buf, sizeof buf);
+        TEST_ASSERT_TRUE(readReplyBody(src, clock, body, 200, 40, false) == BodyRead::TooSlow);
+        TEST_ASSERT_EQUAL((int)kBodyTotalMs, (int)clock.now);
+        TEST_ASSERT_EQUAL(3, (int)body.length());
+    }
+    {  // closed short of the announced length
+        FakeClock clock;
+        ScriptedBody src(clock);
+        src.parts = {{0, "{\"paired\""}};
+        BoundedBody body(buf, sizeof buf);
+        TEST_ASSERT_TRUE(readReplyBody(src, clock, body, 200, 15, false) == BodyRead::Cut);
+    }
+    {  // too large: announced or found while reading with no length announced. Refused whole either way
+        FakeClock clock;
+        ScriptedBody src(clock);
+        src.parts = {{0, std::string(100, 'x')}};
+        BoundedBody body(buf, sizeof buf);
+        TEST_ASSERT_TRUE(readReplyBody(src, clock, body, 401, 100, false) == BodyRead::TooLarge);
+        TEST_ASSERT_EQUAL(0, src.reads);
+        BoundedBody again(buf, sizeof buf);
+        TEST_ASSERT_TRUE(readReplyBody(src, clock, again, 429, -1, false) == BodyRead::TooLarge);
+    }
+    {  // a chunked body would carry its framing: refused without a read
+        FakeClock clock;
+        ScriptedBody src(clock);
+        src.parts = {{0, "2\r\n{}\r\n0\r\n\r\n"}};
+        BoundedBody body(buf, sizeof buf);
+        TEST_ASSERT_TRUE(readReplyBody(src, clock, body, 200, -1, true) == BodyRead::Chunked);
+        TEST_ASSERT_EQUAL(0, src.reads);
+    }
+    TEST_ASSERT_NOT_NULL(strstr(bodyReadText(BodyRead::Stalled), "stopped"));
+}
+
 int main() {
     UNITY_BEGIN();
     RUN_TEST(test_clearing_everything_also_forgets_the_accepted_bluetooth_devices);
@@ -596,5 +768,8 @@ int main() {
     RUN_TEST(test_the_supply_rating_is_a_validated_setting_with_a_safe_default);
     RUN_TEST(test_cert_epoch_known_values);
     RUN_TEST(test_validity_boundaries_clock_and_chain);
+    RUN_TEST(test_the_presented_chain_fails_closed_without_a_peer_certificate_or_an_authority);
+    RUN_TEST(test_a_reply_body_is_kept_only_while_it_fits);
+    RUN_TEST(test_a_reply_body_has_an_idle_and_a_total_time_limit);
     return UNITY_END();
 }

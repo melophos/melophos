@@ -93,7 +93,7 @@ const char *updateErrorText(UpdateError e) {
             return "the update could not be downloaded";
         case UpdateError::BadUrl:
         default:
-            return "the update address must start with https://";
+            return "the update address must be https://host[:port]/path with a plain host name";
     }
 }
 
@@ -211,26 +211,100 @@ void Updater::cancel() {
     state_ = State::Idle;
 }
 
-bool isHttpsUrl(const char *url) {
+bool parseHttpsUrl(const char *url, HttpsUrl &out) {
     if (url == nullptr || strncmp(url, "https://", 8) != 0) {
         return false;
-    }
-    const char *host = url + 8;
-    size_t n = strlen(host);
-    if (n == 0 || host[0] == '/' || host[0] == '?' || host[0] == '#') {
-        return false;
-    }
-    for (const char *p = host; *p && *p != '/' && *p != '?' && *p != '#'; p++) {
-        if (*p == '@') {
-            return false;  // credentials in the address or a host that is not the one it looks like
-        }
     }
     for (const char *p = url; *p; p++) {
         if ((unsigned char)*p <= 0x20 || (unsigned char)*p >= 0x7F) {
             return false;
         }
     }
+    const char *p = url + 8;
+    size_t n = 0;
+    size_t label = 0;
+    char prev = '.';
+    while (*p != '\0' && *p != ':' && *p != '/') {
+        char c = *p;
+        bool alnum = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9');
+        if (c == '.') {
+            if (label == 0 || prev == '-') {
+                return false;  // an empty label or one that ends in a hyphen
+            }
+            label = 0;
+        } else if (c == '-' && label > 0) {
+            label++;
+        } else if (alnum) {
+            label++;
+        } else {
+            // '@' means credentials in front of the host or a host that is not the one it looks like. '?', '#',
+            // '[' and everything else are characters a host name cannot hold
+            return false;
+        }
+        if (label > 63 || n >= kMaxHostLength) {
+            return false;  // refused whole: a host cut short would be a different host
+        }
+        out.host[n++] = c;
+        prev = c;
+        p++;
+    }
+    if (n == 0 || prev == '.' || prev == '-') {
+        return false;
+    }
+    out.host[n] = '\0';
+    uint32_t port = 443;
+    if (*p == ':') {
+        p++;
+        port = 0;
+        size_t digits = 0;
+        while (*p >= '0' && *p <= '9') {
+            if (++digits > 5) {
+                return false;
+            }
+            port = port * 10 + (uint32_t)(*p - '0');
+            p++;
+        }
+        if (digits == 0 || port == 0 || port > 65535) {
+            return false;
+        }
+    }
+    if (*p != '\0' && *p != '/') {
+        return false;
+    }
+    out.port = (uint16_t)port;
+    out.path = *p ? p : "/";
     return true;
+}
+
+bool isHttpsUrl(const char *url) {
+    HttpsUrl parsed;
+    return parseHttpsUrl(url, parsed);
+}
+
+uint32_t versionNumberOf(const char *text) {
+    if (text == nullptr) {
+        return 0;
+    }
+    uint32_t parts[3] = {0, 0, 0};
+    const char *p = text;
+    for (int i = 0; i < 3; i++) {
+        size_t digits = 0;
+        while (*p >= '0' && *p <= '9') {
+            if (++digits > 5) {
+                return 0;
+            }
+            parts[i] = parts[i] * 10 + (uint32_t)(*p - '0');
+            p++;
+        }
+        if (digits == 0 || (i < 2 && *p++ != '.')) {
+            return 0;
+        }
+    }
+    // five digits at most, so 99999.99.99 is the largest and still fits in 32 bits
+    if (*p != '\0' || parts[1] > 99 || parts[2] > 99) {
+        return 0;
+    }
+    return parts[0] * 10000 + parts[1] * 100 + parts[2];
 }
 
 namespace {

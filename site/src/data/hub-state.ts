@@ -99,7 +99,7 @@ export const HUB_CLAIMS: Record<string, HubClaim> = {
   studioControl: {
     id: "studioControl",
     status: "planned",
-    text: "The plan is that a fitted hub decides the light and the Studio becomes its remote control. The firmware can take profile commands from the Studio. The Studio has no screen that sends them yet.",
-    checks: [{ exists: "firmware/lib/profilecmd" }, { file: "studio/README.md", contains: "Hub control, the fit wizard and the firmware installer" }],
+    text: "The plan is that a fitted hub decides the light and the Studio becomes its remote control. The firmware takes profile commands and the Studio's Devices page sends them over USB to list, choose, add and remove profiles. That has run only against a simulated hub. The rest of the remote control is not built.",
+    checks: [{ exists: "firmware/lib/profilecmd" }, { file: "studio/src/hub-profiles.ts", contains: "profile switch" }, { file: "studio/README.md", contains: "Hub control beyond instrument profiles, the fit wizard and the firmware installer" }],
   },
 };

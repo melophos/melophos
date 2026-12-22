@@ -1,0 +1,1 @@
+{ "id": "leading-zero", "name": "Frets with a leading zero", "type": "fretboard", "strings": [40, 45, 50, 55, 59, 64], "frets": 012, "leds": { "layout": "grid" } }

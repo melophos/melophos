@@ -1,0 +1,1 @@
+{ "id": "guitar-empty-notes", "name": "Fretboard with empty notes", "type": "fretboard", "strings": [40, 45, 50, 55, 59, 64], "frets": 12, "notes": {}, "leds": { "layout": "grid" } }

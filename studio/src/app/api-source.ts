@@ -3,6 +3,11 @@
 // stored. every number that comes back is checked, the call has a time limit and the number of pages is bounded.
 import { TIMED_OUT, isTimeout, limits, readJson } from "./net";
 
+// every call to the server refuses a redirect (fetch's redirect "error"), because following one would resend the body
+// and the token to wherever it points. the browser reports it as the same failure as an unreachable server, so the
+// sentence names both
+export const NO_REDIRECT = "The Studio does not follow a redirect, so use the address the server answers on itself.";
+
 export interface ServerSession {
   id: string;
   startedAt: string;
@@ -75,9 +80,9 @@ export async function readServerSessions(baseInput: string, token: string | null
     if (cursor) url.searchParams.set("cursor", cursor);
     let response: Response;
     try {
-      response = await fetchImpl(url, { signal: AbortSignal.timeout(limits.timeoutMs), headers: token ? { Authorization: `Bearer ${token}` } : {}, credentials: "omit" });
+      response = await fetchImpl(url, { signal: AbortSignal.timeout(limits.timeoutMs), headers: token ? { Authorization: `Bearer ${token}` } : {}, credentials: "omit", redirect: "error" });
     } catch (error) {
-      return { ok: false, reason: isTimeout(error) ? TIMED_OUT : "The server could not be reached. Check the address and that it allows this page to call it." };
+      return { ok: false, reason: isTimeout(error) ? TIMED_OUT : `The server could not be reached. Check the address and that it allows this page to call it. ${NO_REDIRECT}` };
     }
     if (response.status === 401 || response.status === 403) return { ok: false, reason: "The server asked for a sign-in. Paste a valid token and try again." };
     if (!response.ok) return { ok: false, reason: `The server answered with an error (${response.status}).` };

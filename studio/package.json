@@ -21,9 +21,10 @@
     "check:rules": "vitest run tests/design-rules.test.ts",
     "check:fonts": "vitest run tests/fonts.test.ts",
     "check:licences": "node scripts/check-licences.ts",
+    "check:budget": "node scripts/check-budget.ts",
     "check:a11y": "playwright test",
     "check:lighthouse": "npm run specimen:build && lhci autorun",
-    "check": "npm run typecheck && npm test && npm run check:licences && npm run check:a11y && npm run check:lighthouse && npm run check:lighthouse:app",
+    "check": "npm run typecheck && npm test && npm run build && npm run check:budget && npm run check:licences && npm run check:a11y && npm run check:lighthouse && npm run check:lighthouse:app",
     "check:lighthouse:app": "npm run build && lhci autorun --config=lighthouserc.app.json",
     "fuzz:midi": "FUZZ_SECONDS=120 vitest run tests/fuzz-midi.test.ts"
   },

@@ -1,0 +1,1 @@
+{ "id": "object-last", "name": "An empty object after the notes", "type": "fretboard", "strings": [40, 45, {}], "frets": 12, "leds": { "layout": "grid" } }

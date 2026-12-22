@@ -159,6 +159,11 @@ def same(a: bytes, b: bytes) -> bool:
 GROUP_FULL = -1
 
 
+def like_prefix(text: str) -> str:
+    """A LIKE pattern for everything that starts with `text`. Its own % and _ match only themselves."""
+    return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+
+
 class RateLimiter:
     """A sliding window kept as one row per counted event in Postgres, so every server process shares it.
 
@@ -236,9 +241,9 @@ class RateLimiter:
                 (bucket, seconds),
             ).fetchone()
             others = conn.execute(
-                "SELECT count(DISTINCT bucket) AS n FROM rate_events WHERE bucket LIKE %s"
+                "SELECT count(DISTINCT bucket) AS n FROM rate_events WHERE bucket LIKE %s ESCAPE '\\'"
                 " AND at > now() - make_interval(secs => %s)",
-                (group + "%", seconds),
+                (like_prefix(group), seconds),
             ).fetchone()
             assert mine is not None and others is not None
             if mine["n"] >= limit:

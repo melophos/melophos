@@ -13,6 +13,9 @@ from app.main import create_app
 # framework routes and the metrics app, each a deliberate and reviewed entry
 FRAMEWORK_PATHS = {"/openapi.json", "/docs", "/docs/oauth2-redirect", "/redoc"}
 MOUNTS = {"/metrics"}
+# WebSocket routes carry no access label, so each is listed here once reviewed and is proved below to refuse a
+# connection that brings no credentials
+WEBSOCKETS = {"/api/v1/rooms/{room_id}/ws"}
 AUTH_CALLS = {require_account, require_device, require_device_any}
 
 
@@ -58,6 +61,8 @@ def problems(app: FastAPI) -> list[str]:
         elif isinstance(route, Mount):
             if route.path not in MOUNTS:
                 found.append(f"unreviewed mount {route.path}")
+        elif not isinstance(route, Route) and getattr(route, "path", None) in WEBSOCKETS:
+            continue
         elif isinstance(route, Route) and route.path not in FRAMEWORK_PATHS:
             found.append(f"unreviewed route {route.path}")
         elif not isinstance(route, Route):
@@ -86,6 +91,41 @@ def test_the_openapi_document_carries_every_label(client):
     for path, operations in client.app.openapi()["paths"].items():
         for method, operation in operations.items():
             assert operation[ACCESS_KEY] in {"public", "device", "account"}, (method, path)
+
+
+def test_the_api_pages_are_served_by_default_and_can_be_switched_off(client, settings):
+    from dataclasses import replace
+
+    from fastapi.testclient import TestClient
+
+    for path in ("/docs", "/redoc", "/openapi.json"):
+        assert client.get(path).status_code == 200, path
+    with TestClient(create_app(replace(settings, api_docs=False))) as closed:
+        for path in ("/docs", "/redoc", "/openapi.json", "/docs/oauth2-redirect"):
+            assert closed.get(path).status_code == 404, path
+        # every API route is still there and still classified, only the pages are gone
+        assert problems(closed.app) == []
+        assert {r.path for r in flat_routes(closed.app.routes)} & FRAMEWORK_PATHS == set()
+        assert len(api_routes(closed.app)) == len(api_routes(client.app))
+        assert closed.get("/health").status_code == 200
+
+
+def test_the_docs_setting_is_read_from_the_environment(monkeypatch):
+    from app.config import Settings
+
+    monkeypatch.delenv("API_DOCS", raising=False)
+    assert Settings().api_docs is True
+    monkeypatch.setenv("API_DOCS", "false")
+    assert Settings().api_docs is False
+    monkeypatch.setenv("API_DOCS", " FALSE ")
+    assert Settings().api_docs is False
+    # each usual way of writing "off" turns the pages off, so the switch never fails open on a spelling
+    for off in ("0", "no", "off", " Off ", "NO"):
+        monkeypatch.setenv("API_DOCS", off)
+        assert Settings().api_docs is False, off
+    for on in ("true", "1", "yes", "on"):
+        monkeypatch.setenv("API_DOCS", on)
+        assert Settings().api_docs is True, on
 
 
 def test_an_unlabelled_route_is_caught(settings):
@@ -147,6 +187,21 @@ def test_an_unlabelled_websocket_route_is_caught(settings):
         await socket.accept()
 
     assert any("WebSocketRoute" in p and "/ws/everything" in p for p in problems(app)), problems(app)
+
+
+def test_every_reviewed_websocket_refuses_a_connection_with_no_credentials(client):
+    from .helpers import sign_up
+    from .socket_wait import closed_with
+
+    person = sign_up(client)
+    room = client.post("/api/v1/rooms", headers=person.headers).json()
+    paths = {r.path for r in flat_routes(client.app.routes) if getattr(r, "path", None) in WEBSOCKETS}
+    assert paths == WEBSOCKETS
+    for path in WEBSOCKETS:
+        with client.websocket_connect(path.replace("{room_id}", room["room_id"])) as socket:
+            socket.send_json({"type": "hello"})
+            # time-limited, so a route that never closes fails here instead of hanging the run
+            assert closed_with(socket) == 1008, path
 
 
 # every account route, asked for account A's things by account B, with no hand-written list of routes
@@ -266,3 +321,51 @@ def test_the_cross_account_check_fails_on_a_route_with_an_id_it_does_not_know(cl
 
     with pytest.raises(AssertionError, match="mystery_id"):
         leaks(client, a, b, ids, auth_id)
+
+
+def test_the_other_account_sees_nothing_of_a_linked_spotify(settings):
+    """Every account route with no id, called by B while A has Spotify linked, shows nothing of A's link."""
+    from urllib.parse import parse_qs, urlsplit
+
+    from fastapi.testclient import TestClient
+
+    from app.config import Settings
+    from app.integrations import spotify
+
+    from .fake_spotify import CLIENT_ID, CLIENT_SECRET, FakeSpotify, track
+    from .helpers import sign_up
+
+    fake = FakeSpotify()
+    fake.top = [track("Only A Listens To This", "A's Artist")]
+    configured = Settings(
+        **{
+            **settings.__dict__,
+            "spotify_client_id": CLIENT_ID,
+            "spotify_client_secret": CLIENT_SECRET,
+            "spotify_redirect_uri": "http://127.0.0.1:5173/",
+        }
+    )
+    try:
+        with TestClient(create_app(configured)) as client:
+            client.app.state.spotify_api = spotify.SpotifyApi(fake.url, fake.url, allow_private=True)
+            a, b = sign_up(client), sign_up(client)
+            base = "/api/v1/integrations/spotify"
+            url = client.get(f"{base}/authorise", headers=a.headers).json()["url"]
+            state = parse_qs(urlsplit(url).query)["state"][0]
+            linked = client.post(f"{base}/finish", json={"state": state, "code": "good-a"}, headers=a.headers)
+            assert linked.status_code == 200
+            assert "Only A Listens To This" in client.get(f"{base}/learn-list", headers=a.headers).text
+            secrets_of_a = {*fake.access_tokens, *fake.refresh_tokens, "Only A Listens To This", a.id}
+            checked = 0
+            for route in api_routes(client.app):
+                if route.openapi_extra[ACCESS_KEY] != "account" or "{" in route.path:
+                    continue
+                if "GET" not in route.methods:
+                    continue
+                text = client.get(route.path, headers=b.headers).text
+                assert not [s for s in secrets_of_a if s in text], route.path
+                assert '"linked":true' not in text.replace(" ", ""), route.path
+                checked += 1
+            assert checked >= 5
+    finally:
+        fake.close()

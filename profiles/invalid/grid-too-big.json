@@ -1,0 +1,1 @@
+{"id": "big-grid", "name": "Eight strings by 20 frets", "type": "fretboard", "strings": [28, 33, 38, 43, 47, 52, 57, 62], "frets": 20, "leds": {"layout": "grid"}}

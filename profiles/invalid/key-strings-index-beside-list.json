@@ -1,0 +1,1 @@
+{ "id": "index-beside", "name": "strings[0] beside the list", "type": "fretboard", "strings": [40, 45], "strings[0]": 99, "frets": 12, "leds": { "layout": "grid" } }

@@ -88,3 +88,72 @@ def test_sessions_scored_before_the_hands_migration_go_back_in_the_queue(scratch
         "pending",
         "pending",
     ]  # the scored one is queued again, the rest are untouched
+
+
+def test_the_quiet_sessions_migration_reads_old_rows_right_and_its_undo_gives_the_old_schema_back(
+    scratch_db, tmp_path: Path
+):
+    shutil.copytree(migrations_dir(), tmp_path / "m")
+    newest = tmp_path / "m" / "017_quiet_sessions.sql"
+    held_back = newest.read_text()
+    newest.unlink()
+    migrate(scratch_db, tmp_path / "m")  # an install as it was before the change
+    with psycopg.connect(scratch_db, autocommit=True) as conn:
+        conn.execute("INSERT INTO devices (id, name) VALUES ('hub-aaaaaaaaaa', 'h')")
+        conn.execute(
+            "INSERT INTO practice_sessions (device_id, profile_id, started_at, ended_at)"
+            " VALUES ('hub-aaaaaaaaaa', 'p', now() - interval '2 days', now() - interval '2 days')"
+        )
+        conn.execute(
+            "INSERT INTO practice_sessions (device_id, session_ref, profile_id, started_at)"
+            " VALUES ('hub-aaaaaaaaaa', 'open', 'p', now() - interval '2 days')"
+        )
+        upgraded_from = conn.execute("SELECT now()").fetchone()[0]
+    newest.write_text(held_back)
+    assert migrate(scratch_db, tmp_path / "m") == ["017_quiet_sessions.sql"]
+    with psycopg.connect(scratch_db, autocommit=True) as conn:
+        rows = conn.execute(
+            "SELECT session_ref, end_reason, last_message_at >= %s FROM practice_sessions"
+            " ORDER BY session_ref NULLS FIRST",
+            (upgraded_from,),
+        ).fetchall()
+        # an ended session was closed by its message and an open one counts its quiet from the upgrade
+        assert rows == [(None, "message", True), ("open", None, True)]
+        # a session that finished in the quiet and then by its message has a delivery for each
+        conn.execute(
+            "INSERT INTO webhook_endpoints (id, url, secret_enc) VALUES (gen_random_uuid(), 'https://x.example', '')"
+        )
+        conn.execute(
+            "UPDATE practice_sessions SET ended_at = now(), end_reason = 'quiet' WHERE session_ref = 'open'"
+        )
+        for reason in ("quiet", "message"):
+            conn.execute(
+                "INSERT INTO webhook_deliveries (endpoint_id, session_id, end_reason, payload)"
+                " SELECT e.id, s.id, %s, '{}' FROM webhook_endpoints e, practice_sessions s"
+                " WHERE s.session_ref = 'open'",
+                (reason,),
+            )
+    undo = "\n".join(
+        line.removeprefix("-- undo:") for line in held_back.splitlines() if line.startswith("-- undo:")
+    )
+    with psycopg.connect(scratch_db) as conn, conn.transaction():
+        conn.execute(undo)
+    with psycopg.connect(scratch_db) as conn:
+        columns = {
+            r[0]
+            for r in conn.execute(
+                "SELECT column_name FROM information_schema.columns"
+                " WHERE table_name IN ('practice_sessions', 'webhook_deliveries')"
+            )
+        }
+        constraint = conn.execute(
+            "SELECT pg_get_constraintdef(oid) FROM pg_constraint"
+            " WHERE conname = 'webhook_deliveries_endpoint_id_session_id_key'"
+        ).fetchone()
+        kept = conn.execute("SELECT count(*) FROM webhook_deliveries").fetchone()
+    assert not {"end_reason", "last_message_at"} & columns
+    assert constraint == ("UNIQUE (endpoint_id, session_id)",)
+    assert kept == (1,)  # the delivery of the later finish
+    assert "017_quiet_sessions.sql" not in recorded(scratch_db)
+    # and the change applies again on top
+    assert migrate(scratch_db, tmp_path / "m") == ["017_quiet_sessions.sql"]

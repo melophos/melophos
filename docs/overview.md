@@ -23,7 +23,7 @@ Each row says how far it has got, in the words of the [roadmap](roadmap.md). **B
 | Practice data | The server stores sessions and every note and gives each session a summary. The Studio shows days practised and charts for each piece, kept in the browser | Server and Studio: built |
 | Scoring | One engine in Rust, shared by the browser and the server, follows each hand as its own line with one shared tempo and judges timing against the player's own tempo. A press it cannot place with confidence is not judged and counts neither for nor against the player. Every figure comes from synthetic performances and nobody has played into it | In progress. Real players: not yet checked |
 | Songs | The server reads MIDI files into a library. The Studio imports a MIDI file in the browser and has built-in public-domain pieces | Server and Studio: built. Audio and video import: planned |
-| Integrations | Signed webhooks for finished sessions | Built. Spotify, WLED and Home Assistant: planned |
+| Integrations | Signed webhooks for finished sessions. A Spotify learn list, room lights through WLED and session events for Home Assistant | Built. Spotify, WLED and Home Assistant: not yet tried with a real account, real lights or a real Home Assistant |
 
 ## Why it exists
 

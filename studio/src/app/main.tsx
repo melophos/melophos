@@ -11,5 +11,7 @@ import { register } from "./update";
 
 applySettings(getSettings());
 register();
+// Spotify sends the browser back here with a state in the query. that module takes it out of the address at once
+if (/[?&]state=/.test(location.search)) void import("./spotify").then((m) => m.takeReturn());
 const root = document.getElementById("root");
 if (root) createRoot(root).render(<App />);

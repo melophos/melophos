@@ -6,18 +6,7 @@ import pytest
 
 from app import accounts as accounts_module
 
-from .helpers import SESSION, new_hub, pair, send_session, sign_up
-
-
-@pytest.fixture()
-def proxied(settings):
-    from fastapi.testclient import TestClient
-
-    from app.config import Settings
-    from app.main import create_app
-
-    with TestClient(create_app(Settings(**{**settings.__dict__, "trusted_proxy_hops": 1}))) as c:
-        yield c
+from .helpers import PROXY_PEER, SESSION, new_hub, pair, send_session, sign_up
 
 
 def claim(client, person, code, name=None):
@@ -161,7 +150,9 @@ def test_many_accounts_from_one_address_share_twenty_guesses(settings):
     from app.config import Settings
     from app.main import create_app
 
-    with TestClient(create_app(Settings(**{**settings.__dict__, "trusted_proxy_hops": 1}))) as c:
+    with TestClient(
+        create_app(Settings(**{**settings.__dict__, "trusted_proxy_hops": 1})), client=PROXY_PEER
+    ) as c:
         people = []
         for i in range(6):
             r = c.post(
@@ -239,3 +230,57 @@ def test_the_stated_guess_odds(budget):
     space, per_day = budget[0], 20 * 6 * 24
     assert per_day == 2880
     assert 1000 * per_day / space < 3e-6
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "Hall\x00way",
+        "two\nlines",
+        "\u202eroom",
+        "\x1b[31mred",
+        "c1\x9bx",
+        "para\u2029sep",
+        "\u2066iso\u2069",
+        "\u200b",
+        "\u2060",
+        "\ufeff",
+        "\u00ad",
+        "tag\U000e0041",
+        "\u200eltr",
+        "\u200frtl",
+        "\u061calm",
+        "\u0301",
+        "  ",
+    ],
+)
+def test_a_device_name_with_control_characters_is_refused_and_the_code_still_works(client, name):
+    owner = sign_up(client)
+    hub = new_hub(client)
+    assert claim(client, owner, hub.code, name=name).status_code == 422, name
+    assert claim(client, owner, hub.code, name="  Hallway  ").json()["name"] == "Hallway"
+
+
+@pytest.mark.parametrize(
+    "name", ["\U0001f469\u200d\U0001f4bb", "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645"]
+)
+def test_a_device_name_that_needs_a_joiner_is_kept_as_typed(client, name):
+    owner = sign_up(client)
+    assert claim(client, owner, new_hub(client).code, name=name).json()["name"] == name
+
+
+def test_a_device_name_with_a_lone_surrogate_is_refused_and_takes_no_place_in_the_limits(client):
+    owner = sign_up(client)
+    hub = new_hub(client)
+    body = b'{"code": "%s", "name": "a\\ud800b"}' % hub.code.encode()
+    headers = {**owner.headers, "Content-Type": "application/json"}
+    # one more refusal than the account's five wrong codes: none of them may count against it
+    for _ in range(6):
+        assert client.post("/api/v1/devices/pair", content=body, headers=headers).status_code == 422
+    assert claim(client, owner, hub.code, name="Hallway").status_code == 200
+
+
+def test_a_device_name_is_trimmed_before_its_length_is_checked(client):
+    owner = sign_up(client)
+    assert claim(client, owner, new_hub(client).code, name="r" * 61).status_code == 422
+    assert claim(client, owner, new_hub(client).code, name=" " + "r" * 60 + " ").json()["name"] == "r" * 60

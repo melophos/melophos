@@ -11,7 +11,10 @@ use melophos_core::{
 use pyo3::create_exception;
 use pyo3::exceptions::{PyOverflowError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyBool, PyBytes, PyString, PyTuple};
+use pyo3::types::{
+    PyBool, PyByteArray, PyBytes, PyFrozenSet, PyMapping, PyMemoryView, PySequence, PySet,
+    PyString, PyTuple,
+};
 use pyo3::IntoPyObjectExt;
 
 create_exception!(
@@ -59,15 +62,69 @@ fn int_of(value: &Bound<'_, PyAny>, name: &str, high: i64) -> PyResult<u32> {
     }
 }
 
-/// A list of notes: any sequence (or other iterable) of `(time_ms, note)` pairs,
-/// each pair a tuple, a list or another two-item sequence.
-fn notes(list: &Bound<'_, PyAny>, name: &str, limit: usize) -> PyResult<Vec<Note>> {
-    if list.is_instance_of::<PyString>() || list.is_instance_of::<PyBytes>() {
+/// A sequence other than str, bytes, bytearray or memoryview. A str, bytes or
+/// memoryview value would be read a character or a byte at a time, a dict by its keys
+/// and a set in an order that is not the caller's, so none of them stands for a list
+/// here.
+fn sequence<'a, 'py>(value: &'a Bound<'py, PyAny>) -> Option<&'a Bound<'py, PySequence>> {
+    if value.is_instance_of::<PyString>()
+        || value.is_instance_of::<PyBytes>()
+        || value.is_instance_of::<PyByteArray>()
+        || value.is_instance_of::<PyMemoryView>()
+    {
+        return None;
+    }
+    value.cast::<PySequence>().ok()
+}
+
+/// A pair: a tuple, a list or another sequence of two items. Its length is read
+/// first, so a long one is refused without being copied or iterated.
+fn pair<'py>(
+    item: &Bound<'py, PyAny>,
+    at: &str,
+    shape: &str,
+) -> PyResult<(Bound<'py, PyAny>, Bound<'py, PyAny>)> {
+    let Some(seq) = sequence(item) else {
         return Err(PyTypeError::new_err(format!(
-            "{name} must be a sequence of (time_ms, note) pairs, not {}",
+            "{at} must be a {shape} pair, not {}",
+            item.get_type().name()?
+        )));
+    };
+    let len = seq.len()?;
+    if len != 2 {
+        return Err(PyTypeError::new_err(format!(
+            "{at} must be a {shape} pair, got {len} items"
+        )));
+    }
+    Ok((seq.get_item(0)?, seq.get_item(1)?))
+}
+
+/// Refuses a value that cannot stand for a list read in order. Only its type is
+/// looked at, so nothing is read from a refused value. A set or a frozenset yields
+/// its items in an order set by hashing, so a score read from one would not follow
+/// the caller's order. A mapping yields only its keys. A str, bytes or bytearray
+/// value would be read a character or a byte at a time.
+fn ordered(list: &Bound<'_, PyAny>, name: &str, shape: &str) -> PyResult<()> {
+    if list.is_instance_of::<PyString>()
+        || list.is_instance_of::<PyBytes>()
+        || list.is_instance_of::<PyByteArray>()
+        || list.is_instance_of::<PySet>()
+        || list.is_instance_of::<PyFrozenSet>()
+        || list.cast::<PyMapping>().is_ok()
+    {
+        return Err(PyTypeError::new_err(format!(
+            "{name} must be a sequence of {shape} pairs, not {}",
             list.get_type().name()?
         )));
     }
+    Ok(())
+}
+
+/// A list of notes: a sequence of `(time_ms, note)` pairs or another ordered iterable
+/// of them, such as a generator. Each pair is a tuple, a list or another sequence of
+/// two items.
+fn notes(list: &Bound<'_, PyAny>, name: &str, limit: usize) -> PyResult<Vec<Note>> {
+    ordered(list, name, "(time_ms, note)")?;
     if let Ok(len) = list.len() {
         if len > limit {
             return Err(refuse(format!(
@@ -89,51 +146,41 @@ fn notes(list: &Bound<'_, PyAny>, name: &str, limit: usize) -> PyResult<Vec<Note
         }
         let item = item?;
         let at = format!("{name}[{i}]");
-        let pair: Vec<Bound<'_, PyAny>> = if let Ok(t) = item.cast::<PyTuple>() {
-            t.iter().collect()
-        } else if item.is_instance_of::<PyString>() || item.is_instance_of::<PyBytes>() {
-            return Err(PyTypeError::new_err(format!(
-                "{at} must be a (time_ms, note) pair, not {}",
-                item.get_type().name()?
-            )));
-        } else {
-            match item.try_iter() {
-                Ok(it) => it.collect::<PyResult<_>>()?,
-                Err(_) => {
-                    return Err(PyTypeError::new_err(format!(
-                        "{at} must be a (time_ms, note) pair, not {}",
-                        item.get_type().name()?
-                    )))
-                }
-            }
-        };
-        if pair.len() != 2 {
-            return Err(PyTypeError::new_err(format!(
-                "{at} must be a (time_ms, note) pair, got {} items",
-                pair.len()
-            )));
-        }
+        let (t_ms, note) = pair(&item, &at, "(time_ms, note)")?;
         out.push(Note {
-            t_ms: int_of(&pair[0], &format!("{at} time"), i64::from(u32::MAX))?,
-            note: u8::try_from(int_of(&pair[1], &format!("{at} note"), 127)?).unwrap_or(u8::MAX),
+            t_ms: int_of(&t_ms, &format!("{at} time"), i64::from(u32::MAX))?,
+            note: u8::try_from(int_of(&note, &format!("{at} note"), 127)?).unwrap_or(u8::MAX),
         });
     }
     Ok(out)
 }
 
-/// Hand labels: `None` for none. Otherwise one of "left", "right" or `None` per expected note.
+/// Hand labels: `None` or an empty sequence for none. Otherwise a list, a tuple or
+/// another sequence with one of "left", "right" or `None` per expected note.
 fn hands(labels: Option<&Bound<'_, PyAny>>, count: usize) -> PyResult<Vec<Hand>> {
     let Some(labels) = labels.filter(|l| !l.is_none()) else {
         return Ok(Vec::new());
     };
-    if labels.is_instance_of::<PyString>() {
-        return Err(PyTypeError::new_err(
-            "hands must be a sequence of \"left\", \"right\" or None, not str",
-        ));
+    let Some(labels) = sequence(labels) else {
+        return Err(PyTypeError::new_err(format!(
+            "hands must be a sequence of \"left\", \"right\" or None, not {}",
+            labels.get_type().name()?
+        )));
+    };
+    // the length is checked before any label is read, so the count in the message is the real one
+    let len = labels.len()?;
+    // an empty sequence is no labels, as it is to the engine and the WebAssembly build
+    if len == 0 {
+        return Ok(Vec::new());
+    }
+    if len != count {
+        return Err(refuse(format!(
+            "{len} hand labels for {count} notes: give one per note or none"
+        )));
     }
     let mut out = Vec::with_capacity(count);
-    for (i, item) in labels.try_iter()?.enumerate() {
-        let item = item?;
+    for i in 0..len {
+        let item = labels.get_item(i)?;
         out.push(if item.is_none() {
             Hand::Unknown
         } else {
@@ -147,15 +194,6 @@ fn hands(labels: Option<&Bound<'_, PyAny>>, count: usize) -> PyResult<Vec<Hand>>
                 }
             }
         });
-        if out.len() > count {
-            break;
-        }
-    }
-    if out.len() != count {
-        return Err(refuse(format!(
-            "{} hand labels for {count} notes: give one per note or none",
-            out.len()
-        )));
     }
     Ok(out)
 }
@@ -190,37 +228,30 @@ fn session(
     Ok(Session { start_ms, practise })
 }
 
-/// Stated jumps: a sequence of `(press_index, to_ms)` pairs or `None`.
+/// Stated jumps: a sequence or another ordered iterable of `(press_index, to_ms)`
+/// pairs, taking the same shapes as a list of notes. `None` means no jumps.
 fn jumps_of(jumps: Option<&Bound<'_, PyAny>>) -> PyResult<Vec<(u32, u32)>> {
     let Some(jumps) = jumps.filter(|j| !j.is_none()) else {
         return Ok(Vec::new());
     };
-    if jumps.is_instance_of::<PyString>() {
-        return Err(PyTypeError::new_err(
-            "jumps must be a sequence of (press_index, to_ms) pairs, not str",
-        ));
-    }
+    ordered(jumps, "jumps", "(press_index, to_ms)")?;
+    let items = jumps.try_iter().map_err(|_| {
+        PyTypeError::new_err("jumps must be a sequence of (press_index, to_ms) pairs")
+    })?;
     let mut out = Vec::new();
-    for (i, item) in jumps.try_iter()?.enumerate() {
-        let item = item?;
-        let pair: Vec<Bound<'_, PyAny>> = match item.try_iter() {
-            Ok(it) if !item.is_instance_of::<PyString>() => it.collect::<PyResult<_>>()?,
-            _ => {
-                return Err(PyTypeError::new_err(format!(
-                    "jumps[{i}] must be a (press_index, to_ms) pair"
-                )))
-            }
-        };
-        if pair.len() != 2 {
-            return Err(PyTypeError::new_err(format!(
-                "jumps[{i}] must be a (press_index, to_ms) pair, got {} items",
-                pair.len()
+    for (i, item) in items.enumerate() {
+        // a session holds at most MAX_PLAYED presses and the engine refuses more jumps than that
+        if i >= MAX_PLAYED {
+            return Err(refuse(format!(
+                "jumps has more than {MAX_PLAYED} pairs, the limit"
             )));
         }
+        let item = item?;
+        let (press, to_ms) = pair(&item, &format!("jumps[{i}]"), "(press_index, to_ms)")?;
         let max = i64::from(u32::MAX);
         out.push((
-            int_of(&pair[0], &format!("jumps[{i}] press index"), max)?,
-            int_of(&pair[1], &format!("jumps[{i}] time"), max)?,
+            int_of(&press, &format!("jumps[{i}] press index"), max)?,
+            int_of(&to_ms, &format!("jumps[{i}] time"), max)?,
         ));
     }
     Ok(out)

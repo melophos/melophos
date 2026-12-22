@@ -1,10 +1,18 @@
-"""FastAPI entry point: `uvicorn app.main:app`."""
+"""FastAPI entry point: `uvicorn app.main:app_factory --factory --no-proxy-headers`.
 
+Without `--no-proxy-headers` uvicorn takes the client address from X-Forwarded-For itself, before the server's own
+check of the proxy in auth.client_ip, so a caller could choose the address its limits are counted against.
+"""
+
+import json
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from typing import Any
 
 import psycopg
 from fastapi import FastAPI, Request
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from prometheus_client import make_asgi_app
@@ -19,12 +27,19 @@ from .ingest import IngestHandler
 from .limits import BodyLimit, PeerWatch, ProtectedMetrics
 from .mqtt_runner import MqttIngest
 from .outbound import check_url, system_resolver
-from .routers import auth, devices, health, integrations, sessions, songs, webhooks
+from .routers import auth, devices, health, integrations, rooms, sessions, songs, webhooks
 from .scoring import choose_scorer, mark_pending_hook
 from .security import Busy, PasswordService, RateLimiter
 from .songs import SongStore
 from .store import PgSessionStore
 from .webhooks import SecretBox, WebhookStore, enqueue_hook
+
+
+class EscapedJSONResponse(JSONResponse):
+    """JSON written as ASCII with every other character escaped, so text that UTF-8 cannot carry still answers."""
+
+    def render(self, content: Any) -> bytes:
+        return json.dumps(content, ensure_ascii=True, allow_nan=False, separators=(",", ":")).encode("ascii")
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -83,8 +98,22 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 lock.close()
             app.state.pool.close()
 
-    app = FastAPI(title="MELOPHOS", version=__version__, lifespan=lifespan)
+    docs = settings.api_docs
+    app = FastAPI(
+        title="MELOPHOS",
+        version=__version__,
+        lifespan=lifespan,
+        openapi_url="/openapi.json" if docs else None,
+        docs_url="/docs" if docs else None,
+        redoc_url="/redoc" if docs else None,
+    )
     app.state.settings = settings
+
+    @app.exception_handler(RequestValidationError)
+    async def invalid(_request: Request, error: RequestValidationError) -> JSONResponse:
+        # a 422 echoes what was refused, which can hold a lone surrogate sent as a raw JSON escape. UTF-8 cannot
+        # carry one, so the answer is escaped ASCII instead of a server error
+        return EscapedJSONResponse({"detail": jsonable_encoder(error.errors())}, status_code=422)
 
     @app.exception_handler(Busy)
     async def busy(_request: Request, _error: Busy) -> JSONResponse:
@@ -122,8 +151,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         allow_origins=settings.cors_origins,
         allow_methods=["GET", "POST", "PUT", "DELETE"],
         allow_headers=["Authorization", "Content-Type"],
+        # a 429 or a busy 503 says how long to wait, which a page from another origin can read only when exposed
+        expose_headers=["Retry-After"],
     )
-    app.add_middleware(BodyLimit)
+    app.add_middleware(BodyLimit, larger={songs.AUDIO_PATH: settings.audio_max_bytes})
     app.add_middleware(PeerWatch, hops=settings.trusted_proxy_hops)
     app.include_router(health.router)
     app.include_router(auth.router)
@@ -132,6 +163,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(songs.router)
     app.include_router(webhooks.router)
     app.include_router(integrations.router)
+    app.include_router(rooms.router)
     app.mount("/metrics", ProtectedMetrics(make_asgi_app(), settings.metrics_token))
     return app
 

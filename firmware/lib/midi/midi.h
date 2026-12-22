@@ -47,9 +47,21 @@ class MidiParser {
     // layers such as Bluetooth know a timestamp comes next
     bool feed(uint8_t byte, uint32_t nowMs, MidiSink &sink);
     void reset();
+    // what feed() does first: a half-read message or an open sysex that has
+    // been quiet for longer than kStallMs is dropped and counted
+    void expire(uint32_t nowMs);
+    // running status and any half-read channel message end here. An open
+    // sysex goes on. Bluetooth framing calls it at each packet boundary
+    void endRunningStatus();
+    // an open sysex cut short by a status byte the framing layer handles itself: dropped and counted malformed
+    void endSysex();
     const MidiStats &stats() const { return stats_; }
-    bool atBoundary() const;
     bool inSysex() const { return sysex_; }
+    // a channel status is in force, so a data byte on its own continues it
+    bool hasRunningStatus() const { return status_ != 0; }
+    uint8_t runningStatus() const { return status_; }
+    // Bluetooth framing gives back the running status a sysex inside one packet set aside
+    void restoreRunningStatus(uint8_t status) { status_ = status; }
 
    private:
     NoteSource source_;
@@ -57,7 +69,6 @@ class MidiParser {
     uint8_t status_ = 0;     // running status, 0 when none
     uint8_t data_[2] = {0, 0};
     uint8_t count_ = 0;
-    bool fresh_ = false;     // a status byte arrived and no data has followed yet
     bool sysex_ = false;
     uint32_t lastMs_ = 0;
     bool seen_ = false;
@@ -75,7 +86,12 @@ class UsbMidiParser {
     MidiStats stats_{};
 };
 
-// Bluetooth MIDI: one packet is a header byte then timestamped messages.
+// Bluetooth MIDI (BLE-MIDI 1.0): one packet is a header byte then messages, each status byte with a timestamp byte
+// in front of it. A running-status message straight after a channel message, a real-time message or a sysex closed
+// in the same packet may leave out its timestamp and then shares the one before it. Running status ends with the
+// packet. After a system common message the next running-status message needs its own timestamp. Real-time may sit
+// inside a sysex but not inside any other message. Another status byte inside a sysex ends it, as in MIDI 1.0. A packet that breaks a rule counts once in badPackets: the message that broke it
+// is dropped with running status and reading picks up again at the packet's next timestamp byte.
 class BleMidiParser {
    public:
     BleMidiParser() : inner_(NoteSource::BleMidi) {}

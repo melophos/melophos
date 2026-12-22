@@ -6,6 +6,7 @@ agree, so a route added without a label fails the build instead of shipping open
 """
 
 import ipaddress
+import logging
 from typing import Annotated, Any, Literal, cast
 
 from fastapi import Depends, HTTPException, Request
@@ -15,6 +16,17 @@ from .security import ACCOUNT_TOKEN_PREFIX, DEVICE_SECRET_PREFIX, RateLimiter, t
 
 Access = Literal["public", "device", "account"]
 ACCESS_KEY = "x-melophos-access"
+
+log = logging.getLogger("melophos.auth")
+_warned: set[str] = set()
+
+
+def _warn_once(reason: str, text: str) -> None:
+    """One line per reason for the life of the process. The cause is a setting, so the line would otherwise come
+    again with every request."""
+    if reason not in _warned:
+        _warned.add(reason)
+        log.warning("TRUSTED_PROXY_HOPS is above 0 but %s. Every caller there shares one limit key", text)
 
 
 def get_accounts(request: Request) -> AccountStore:
@@ -38,14 +50,32 @@ def _bucket_address(text: str) -> str:
     return str(address)
 
 
-def _trusted_peer(peer: str, cidrs: list[str]) -> bool:
+def _peer_address(peer: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
     try:
         address = ipaddress.ip_address(peer)
     except ValueError:
-        return (
-            True  # not an address at all (the test client), so there is no outside caller to protect against
-        )
-    return any(address in ipaddress.ip_network(c, strict=False) for c in cidrs if c)
+        return None
+    # a dual-stack listener shows an IPv4 proxy as ::ffff:a.b.c.d, which no IPv4 network would contain
+    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
+        return address.ipv4_mapped
+    return address
+
+
+def _trusted_peer(peer: str, cidrs: list[str]) -> bool:
+    address = _peer_address(peer)
+    # a peer that is not an address (a Unix socket or a test client) cannot be shown to be the proxy
+    return address is not None and any(address in ipaddress.ip_network(c, strict=False) for c in cidrs if c)
+
+
+def _forwarded_address(text: str) -> str | None:
+    """The address a proxy put in X-Forwarded-For, without any IPv6 zone. None when it is not an IP address. The
+    header passes through the proxy from the caller, so anything else in it is the caller's own text and never
+    becomes a limit key. The zone (`%eth0`) is dropped because ipaddress accepts any text after the `%`, which would
+    otherwise give every zone a key of its own."""
+    try:
+        return str(ipaddress.ip_address(text.partition("%")[0]))
+    except ValueError:
+        return None
 
 
 def client_ip(request: Request) -> str:
@@ -55,10 +85,24 @@ def client_ip(request: Request) -> str:
     settings = request.app.state.settings
     peer = request.client.host if request.client else "unknown"
     hops: int = settings.trusted_proxy_hops
-    if hops > 0 and _trusted_peer(peer, settings.trusted_proxy_cidrs):
-        forwarded = [p.strip() for p in request.headers.get("x-forwarded-for", "").split(",") if p.strip()]
-        if len(forwarded) >= hops:
-            return _bucket_address(forwarded[-hops])
+    if hops > 0:
+        if _peer_address(peer) is None:
+            _warn_once(
+                "peer",
+                "the server's peer is not an IP address (a Unix socket?), so X-Forwarded-For is never read",
+            )
+        elif _trusted_peer(peer, settings.trusted_proxy_cidrs):
+            # a proxy may add its own line after the caller's, so every line of the header counts, in order
+            header = ",".join(request.headers.getlist("x-forwarded-for"))
+            forwarded = [p.strip() for p in header.split(",") if p.strip()]
+            address = _forwarded_address(forwarded[-hops]) if len(forwarded) >= hops else None
+            if address is not None:
+                return _bucket_address(address)
+            _warn_once(
+                "forwarded",
+                "the X-Forwarded-For entry it points at is missing or not a bare IP address (a port?), so the"
+                " proxy's own address is used",
+            )
     return _bucket_address(peer)
 
 

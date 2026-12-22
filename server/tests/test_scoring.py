@@ -29,8 +29,9 @@ def test_the_stand_in_scorer_counts_hits_misses_and_wrong_notes():
     result = StandInScorer(window_ms=100).score(
         [(0, 60), (500, 62), (1000, 64)], [(30, 60), (520, 63), (1090, 64)]
     )
-    assert (result.hits, result.misses, result.wrong, result.accuracy) == (2, 1, 1, 0.667)
-    assert result.mean_timing_error_ms is None
+    # the wrong press counts against accuracy: 2 hits over 3 expected notes plus 1 wrong press
+    assert (result.hits, result.misses, result.wrong, result.accuracy) == (2, 1, 1, 0.5)
+    assert result.mean_timing_error_ms == 60.0
 
 
 def test_a_press_cannot_match_two_expected_notes():
@@ -39,7 +40,9 @@ def test_a_press_cannot_match_two_expected_notes():
 
 
 def test_empty_inputs_are_fine():
-    assert StandInScorer().score([], []).accuracy == 0.0
+    # nothing expected and nothing pressed is a perfect score, as in the engine
+    assert StandInScorer().score([], []).accuracy == 1.0
+    assert StandInScorer().score([], [(0, 60)]).accuracy == 0.0
     assert StandInScorer().score([(0, 60)], []).misses == 1
     assert StandInScorer().score([], [(0, 60)]).wrong == 1
 
@@ -90,12 +93,13 @@ def test_the_worker_scores_and_stores_every_figure_the_engine_returns(client, so
     )
 
 
-def test_the_stand_in_gives_an_accuracy_and_no_timing_figures(client, song_and_hub):
+def test_the_stand_in_gives_an_accuracy_and_a_timing_error_and_no_tempo(client, song_and_hub):
     person, song, hub = song_and_hub
     stored = send_session(client, hub, song_id=song["id"], events=played())
     ScoreRunner(client.app.state.pool, StandInScorer()).run_once()
     body = state(client, person, stored["id"])
-    assert body["accuracy"] == 0.75 and body["mean_timing_error_ms"] is None
+    assert body["accuracy"] == 0.75 and body["mean_timing_error_ms"] == 20.0
+    assert body["final_speed_ppm"] is None
 
 
 def test_a_session_without_a_song_is_never_scored(client):
@@ -217,7 +221,7 @@ def test_a_session_cannot_name_another_accounts_song(client):
     )
 
 
-def test_the_engine_module_agrees_with_the_stand_in_on_a_simple_case():
+def test_the_engine_scorer_finds_two_hits_a_miss_and_a_speed_in_a_simple_performance():
     pytest.importorskip("melophos_core", reason="the engine's wheel is built from core/python")
     from app.scoring import CoreScorer
 

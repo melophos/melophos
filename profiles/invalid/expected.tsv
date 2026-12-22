@@ -1,0 +1,103 @@
+# every file in this folder must be refused, for the reasons given here. One line per file, three columns
+# split by tabs: the file name without .json, the schema's reasons, then a phrase the hub's message must contain.
+# Each schema reason is its keyword, the JSON pointer it points at and, for required and additionalProperties, the
+# fields it names. A file that causes several errors lists every one, split by "; ", repeats included.
+# "not-json" means the file is not JSON at all and "hub-only" means only the hub refuses it (see FIRMWARE_ONLY in
+# check_profiles.py). name-escape holds \": the schema refuses the quote it stands for and the hub refuses the
+# escape itself, as it refuses every escape.
+bad-id	pattern /id	id must be 1 to 32 lowercase letters
+decimal-places	hub-only	a number has too many decimal places
+density-high	maximum /leds/density_per_m	leds.density_per_m must be between 10 and 300
+density-low	minimum /leds/density_per_m	leds.density_per_m must be between 10 and 300
+density-not-number	type /leds/density_per_m	leds.density_per_m must be a number
+duplicate-key	hub-only	notes.lowest appears twice
+escape	hub-only	string escapes are not supported
+exponent	hub-only	exponent numbers are not supported
+fretboard-per-key	const /leds/layout	a fretboard must use the grid layout
+fretboard-strip	const /leds/layout	a fretboard must use the grid layout
+fretboard-without-frets	required / frets	a fretboard needs strings and frets
+fretboard-without-strings	required / strings	a fretboard needs strings and frets
+frets-leading-zero	not-json	not valid JSON
+frets-not-number	type /frets	frets must be a number
+frets-on-keyboard	not /frets	strings, frets and serpentine belong to a fretboard
+frets-too-many	maximum /frets	frets must be a whole number from 1 to 36
+frets-zero	minimum /frets	frets must be a whole number from 1 to 36
+geometry-empty	required /geometry white_key_mm	a keyboard needs notes.lowest, notes.highest and geometry.white_key_mm
+geometry-empty-on-fretboard	not /geometry; required /geometry white_key_mm	notes and geometry belong to a keyboard
+geometry-not-object	type /geometry	geometry must be an object
+geometry-on-fretboard	not /geometry	notes and geometry belong to a keyboard
+grid-on-keyboard	enum /leds/layout	a keyboard cannot use the grid layout
+grid-too-big	hub-only	the grid needs more LEDs than the hub can drive (150)
+id-not-text	type /id	id must be text
+id-too-long	maxLength /id	id must be 1 to 32 lowercase letters
+id-trailing-newline	pattern /id	string escapes are not supported
+key-empty	additionalProperties / ""; required / id; required / leds; required / name; required / type	a field name is empty
+key-leds-layout-beside-empty	additionalProperties / leds.layout; required /leds layout	a field name has a character that is not allowed
+key-leds-layout-top	additionalProperties / leds.layout; required / leds	a field name has a character that is not allowed
+key-notes-beside-empty	additionalProperties / notes.highest notes.lowest; required /notes highest; required /notes lowest	a field name has a character that is not allowed
+key-notes-lowest-top	additionalProperties / notes.lowest; required /notes lowest	a field name has a character that is not allowed
+key-strings-index	additionalProperties / strings[0]; required / strings	a field name has a character that is not allowed
+key-strings-index-beside-list	additionalProperties / strings[0]	a field name has a character that is not allowed
+key-strings-index-past-end	additionalProperties / strings[5]	a field name has a character that is not allowed
+key-strings-index-zeros	additionalProperties / strings[007]	a field name has a character that is not allowed
+key-strings-negative-index	additionalProperties / strings[-200]	a field name has a character that is not allowed
+keyboard-without-geometry	required / geometry	a keyboard needs notes.lowest, notes.highest and geometry.white_key_mm
+keyboard-without-notes	required / notes	a keyboard needs notes.lowest, notes.highest and geometry.white_key_mm
+layout-unknown	enum /leds/layout; enum /leds/layout	leds.layout must be per-key, strip or grid
+leds-not-object	type /leds	leds must be an object
+leds-too-many	hub-only	the profile needs more LEDs than the hub can drive (180)
+lowest-above-highest	hub-only	notes.lowest must not be above notes.highest
+missing-id	required / id	a profile needs id, name, type and leds.layout
+missing-layout	required /leds layout	a profile needs id, name, type and leds.layout
+missing-leds	required / leds	a profile needs id, name, type and leds.layout
+missing-name	required / name	a profile needs id, name, type and leds.layout
+missing-type	required / type	a profile needs id, name, type and leds.layout
+name-empty	minLength /name	name must be 1 to 64 printable ASCII characters
+name-escape	pattern /name	string escapes are not supported
+name-not-ascii	pattern /name	name must be 1 to 64 printable ASCII characters
+name-not-text	type /name	name must be text
+name-too-long	maxLength /name	name must be 1 to 64 printable ASCII characters
+name-trailing-newline	pattern /name	string escapes are not supported
+note-below-zero	minimum /notes/lowest	notes.lowest must be a whole MIDI note from 0 to 127
+note-not-whole	type /notes/lowest	notes.lowest must be a whole MIDI note from 0 to 127
+note-out-of-range	maximum /notes/highest	notes.highest must be a whole MIDI note from 0 to 127
+notes-empty-on-fretboard	not /notes; required /notes highest; required /notes lowest	notes and geometry belong to a keyboard
+notes-not-object	type /notes	notes must be an object
+notes-on-fretboard	not /notes	notes and geometry belong to a keyboard
+notes-without-highest	required /notes highest	a keyboard needs notes.lowest, notes.highest and geometry.white_key_mm
+offset-negative	minimum /leds/offset	leds.offset must be a whole number from 0 to 32
+offset-not-number	type /leds/offset	leds.offset must be a number
+offset-too-big	maximum /leds/offset	leds.offset must be a whole number from 0 to 32
+reversed-not-bool	type /leds/reversed	leds.reversed must be true or false
+root-not-object	type /	a profile must be a JSON object
+schema-empty	minLength /$schema	$schema must be 1 to 80 printable ASCII characters
+schema-not-ascii	pattern /$schema	$schema must be 1 to 80 printable ASCII characters
+schema-not-text	type /$schema	$schema must be text
+schema-too-long	maxLength /$schema	$schema must be 1 to 80 printable ASCII characters
+schema-trailing-newline	pattern /$schema	string escapes are not supported
+serpentine-not-bool	type /leds/serpentine	leds.serpentine must be true or false
+serpentine-on-keyboard	not /leds/serpentine	strings, frets and serpentine belong to a fretboard
+string-note-below-zero	minimum /strings/1	strings must be whole MIDI notes from 0 to 127
+string-note-out-of-range	maximum /strings/2	strings must be whole MIDI notes from 0 to 127
+strings-empty	minItems /strings	a fretboard needs strings and frets
+strings-empty-last	type /strings/2	strings must be a list of notes
+strings-empty-list-first	type /strings/0	strings must be a list of notes
+strings-empty-middle	type /strings/1	strings must be a list of notes
+strings-empty-object-first	type /strings/0	strings must be a list of notes
+strings-empty-on-keyboard	minItems /strings; not /strings	strings, frets and serpentine belong to a fretboard
+strings-not-list	type /strings	strings must be a list of notes
+strings-on-keyboard	not /strings	strings, frets and serpentine belong to a fretboard
+strings-twice	hub-only	strings appears twice
+strip-without-density	required /leds density_per_m	the strip layout needs leds.density_per_m
+too-large	hub-only	the document is too large
+too-many-strings	maxItems /strings	strings may hold at most 8 notes
+trailing-garbage	not-json	extra content after the document
+type-wrong	enum /type	type must be keyboard or fretboard
+unknown-field	additionalProperties / colour	unknown field colour
+unknown-in-geometry	additionalProperties /geometry black_key_mm	unknown field geometry.black_key_mm
+unknown-in-leds	additionalProperties /leds colour	unknown field leds.colour
+unknown-in-notes	additionalProperties /notes middle	unknown field notes.middle
+white-key-huge	maximum /geometry/white_key_mm	geometry.white_key_mm must be between 5 and 50
+white-key-nan	not-json	not valid JSON
+white-key-not-number	type /geometry/white_key_mm	geometry.white_key_mm must be a number
+white-key-small	minimum /geometry/white_key_mm	geometry.white_key_mm must be between 5 and 50

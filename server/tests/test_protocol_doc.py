@@ -4,8 +4,10 @@ import json
 import re
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Annotated
 
 import pytest
+from pydantic import Field, TypeAdapter, ValidationError
 
 from app.mqtt import MAX_BYTES, MODELS, parse_topic
 
@@ -54,6 +56,29 @@ def test_the_documented_limits_match_the_code():
     assert f"(0 to {mqtt.MAX_EVENTS_IN_SESSION_MESSAGE:,})".replace(",", " ") in text
 
 
+def test_the_documented_message_allowances_match_the_code():
+    from app import ingest
+    from app.routers.sessions import SESSIONS_PER_HOUR
+
+    text = DOC.read_text()
+    assert f"Each hub may send {ingest.MESSAGE_RATE:g} messages a second on average." in text
+    assert f"Its allowance holds up to {ingest.MESSAGE_CREDIT:,} messages".replace(",", " ") in text
+    assert f"of its own of {ingest.SESSION_CREDIT} an hour with up to {ingest.SESSION_CREDIT} at once" in text
+    assert f"at most {SESSIONS_PER_HOUR} new sessions in any hour" in text
+    # the pace the document asks of a hub stays inside the average it promises
+    assert "pace itself at one message every 110 ms" in text and ingest.MESSAGE_RATE > 1 / 0.110
+    assert "any 10 seconds" not in text
+
+
+def test_the_documented_quiet_close_matches_the_code():
+    from app.store import QUIET_AFTER
+
+    text = DOC.read_text()
+    hours = QUIET_AFTER.total_seconds() / 3600
+    assert f"closed by the server once it has had no message for {hours:g} hours" in text
+    assert "A webhook receiver gets such a session at most twice, once for each `end_reason`." in text
+
+
 def test_the_document_no_longer_calls_the_notes_body_an_array():
     assert "JSON array" not in DOC.read_text()
 
@@ -82,3 +107,55 @@ def test_the_worked_broker_password_example_is_what_the_server_and_the_client_co
     from melophos_client.mqtt import broker_password as hub_side
 
     assert hub_side(example["device_secret"]) == example["broker_password"]
+
+
+def test_the_broker_packet_limit_carries_the_largest_body_with_its_topic_and_headers():
+    from app.mqtt import MAX_TOPIC_LENGTH
+
+    start = (Path(__file__).resolve().parents[1] / "deploy" / "mosquitto" / "start.sh").read_text()
+    limits = [int(n) for n in re.findall(r"^max_packet=(\d+)$", start, re.M)]
+    assert len(limits) == 1, limits
+    # the same limit on the plain and the TLS listener
+    assert start.count("max_packet_size") == 2 and start.count('echo "max_packet_size $max_packet"') == 2
+    # a PUBLISH is a fixed header (5 bytes at most), the topic with its 2-byte length, a 2-byte packet id and the
+    # MQTT 5 properties. 512 bytes is far more than the properties take
+    needed = max(MAX_BYTES.values()) + MAX_TOPIC_LENGTH + 2 + 5 + 2
+    assert limits[0] >= needed + 512
+
+
+def test_the_profile_id_rule_is_the_profile_schema_rule_in_every_model_and_the_document():
+    from app.schemas import PracticeSessionIn
+
+    schema = json.loads((DOC.parents[1] / "profiles" / "schema.json").read_text())
+    limit, pattern = schema["properties"]["id"]["maxLength"], schema["properties"]["id"]["pattern"]
+    # the schema ends its pattern with (?!\n) because $ in some engines matches before a final line break. The
+    # models' engine has no look-ahead and its $ only matches at the very end, so they carry the pattern without it
+    # and the ids below prove the two still agree
+    assert pattern.endswith("$(?!\\n)"), pattern
+    plain = pattern.removesuffix("(?!\\n)")
+    # the hub messages and the HTTP session route take the same ids, so the two paths cannot disagree
+    for kind, model in {**MODELS, "HTTP session": PracticeSessionIn}.items():
+        field = model.model_fields.get("profile_id")
+        if field is not None:
+            assert any(getattr(m, "max_length", None) == limit for m in field.metadata), kind
+            assert any(getattr(m, "pattern", None) == plain for m in field.metadata), kind
+    rule = TypeAdapter(Annotated[str, Field(max_length=limit, pattern=plain)])
+    for good in ("piano-88", "a", "a" * limit):
+        assert rule.validate_python(good) == good
+    for bad in ("piano-88\n", "Piano", "a--b", "-a", "a-", ""):
+        assert re.fullmatch(pattern, bad) is None, bad
+        with pytest.raises(ValidationError):
+            rule.validate_python(bad)
+    with pytest.raises(ValidationError):
+        rule.validate_python("a" * (limit + 1))
+    rule = f"| `profile_id` | string | 1 to {limit} characters, lower case letters and digits joined by single dashes"
+    assert rule in DOC.read_text()
+
+
+def test_the_firmware_rule_in_the_document_is_the_models():
+    from app.mqtt import FIRMWARE_PATTERN, StatusMessage
+
+    field = StatusMessage.model_fields["firmware"]
+    assert any(getattr(m, "pattern", None) == FIRMWARE_PATTERN for m in field.metadata)
+    assert any(getattr(m, "max_length", None) == 32 for m in field.metadata)
+    assert "| `firmware` | string | 1 to 32 printable ASCII characters (space to `~`)" in DOC.read_text()

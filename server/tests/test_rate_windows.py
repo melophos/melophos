@@ -9,7 +9,7 @@ from app import accounts as accounts_module
 from app.security import RateLimiter
 
 from . import midi_writer as w
-from .helpers import PASSWORD, pair, sign_up
+from .helpers import PASSWORD, PROXY_PEER, pair, sign_up
 from .test_songs import MIDI
 
 
@@ -86,7 +86,7 @@ def proxied(settings):
 
     from app.main import create_app
 
-    with TestClient(create_app(replace(settings, trusted_proxy_hops=1))) as c:
+    with TestClient(create_app(replace(settings, trusted_proxy_hops=1)), client=PROXY_PEER) as c:
         yield c
 
 

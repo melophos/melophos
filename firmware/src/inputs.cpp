@@ -25,8 +25,8 @@ void beginInputs(NoteBus &bus) {
     Serial1.begin(31250, SERIAL_8N1, PIN_MIDI_RX, PIN_MIDI_TX);
     status.midiJack = true;
     usbHost.begin(bus);
-    // BLE-MIDI (NimBLE) and I2S audio arrive in the v1 milestones listed in
-    // docs/roadmap.md.
+    // Bluetooth MIDI is owned by the main loop (it also drives the guide lights), which reports it through
+    // setBleMidiActive. I2S audio arrives in a v1 milestone listed in docs/roadmap.md.
 }
 
 void pollInputs() {
@@ -36,6 +36,10 @@ void pollInputs() {
     }
     usbHost.poll();
     status.usbMidi = usbHost.available();
+}
+
+void setBleMidiActive(bool active) {
+    status.bleMidi = active;
 }
 
 void setHostPower(bool allowed) {

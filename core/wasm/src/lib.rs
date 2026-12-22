@@ -178,7 +178,7 @@ impl FollowResult {
         self.events.clone()
     }
 
-    /// The 15 summary numbers.
+    /// The 16 summary numbers.
     #[wasm_bindgen(getter)]
     #[must_use]
     pub fn summary(&self) -> Vec<u32> {

@@ -62,7 +62,7 @@ const { events, summary } = follow(piece, played);
 console.log(summary.hits, summary.finalSpeedPpm);
 ```
 
-In a browser call `await init(url)` with the URL of the `.wasm` file. Notes are `{ tMs, note }`. An expected note may also carry `hand: "left"` or `hand: "right"` so the summary can say which hands were played. Any bad input throws a `ScoringError` that names the field: a bad number (a fraction, a negative time, a pitch above 127), something that is not an array of notes, a hole in a sparse array, a getter that throws, presses out of time order, a configuration out of range and a list over its limit (`MAX_EXPECTED`, `MAX_PLAYED`).
+In a browser call `await init(url)` with the URL of the `.wasm` file. Notes are `{ tMs, note }`. An expected note may also carry `hand: "left"` or `hand: "right"` so the summary can say which hands were played. Any bad input throws a `ScoringError` that names the field: a bad number (a fraction, a negative time, a pitch above 127), something that is not an array of notes, a hole in a sparse array of notes or jumps, a getter that throws, presses out of time order, a configuration out of range and a list over its limit (`MAX_EXPECTED` notes in a piece, `MAX_PLAYED` presses or jumps), which is refused before anything is copied.
 
 Both `follow` and `Follower` take an optional `Session` after the configuration: what the caller knows, so the engine need not guess it.
 

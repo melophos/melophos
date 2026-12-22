@@ -1,7 +1,8 @@
 // practice records, kept on this device. IndexedDB holds them, with a plain in-memory list as the fallback where
 // IndexedDB is blocked, so the app still works and the record lasts for the visit. nothing is sent anywhere.
-import type { Best } from "../game";
+import { bestId, type Best } from "../game";
 import type { Corrections, Method } from "../hands";
+import { MAX_BYTES, MAX_DURATION_MS, MAX_NOTES, MAX_TRACKS } from "../midi-file";
 import type { Mode } from "./types";
 
 export interface MissedKey {
@@ -69,6 +70,8 @@ export interface StoredPiece {
   corrections: Corrections;
   // the id the piece has on the player's own server once it has been sent there
   serverId: string | null;
+  // the address of the server that id belongs to. absent on a piece sent before the address was kept (see whereSent)
+  serverBase?: string;
   // the original file, kept so it can be sent to the player's own server. never exported
   file: Uint8Array | null;
 }
@@ -83,8 +86,13 @@ export interface SessionStore {
   close(): void;
   listPieces(): Promise<StoredPiece[]>;
   putPiece(piece: StoredPiece): Promise<void>;
+  // changes only these fields of a piece, as it is stored at that moment, so a change saved meanwhile is kept. false when
+  // the piece is gone, which is then not brought back
+  updatePiece(id: string, change: Partial<StoredPiece>): Promise<boolean>;
   deletePiece(id: string): Promise<void>;
   list(): Promise<SessionRecord[]>;
+  // saved records the last list() could not read. they stay in the database and are never deleted by reading
+  readonly unreadable: number;
   add(record: SessionRecord): Promise<void>;
   clear(): Promise<void>;
   readonly durable: boolean;
@@ -104,6 +112,7 @@ function wrap<T>(request: IDBRequest<T>): Promise<T> {
 
 class IdbStore implements SessionStore {
   readonly durable = true;
+  unreadable = 0;
   private db: Promise<IDBDatabase> | null = null;
 
   // the connection is made when it is needed and made again when another tab has made this one let go. a tab left open
@@ -161,7 +170,7 @@ class IdbStore implements SessionStore {
 
   async listBests(): Promise<Best[]> {
     const all = (await wrap((await this.store("readonly", BESTS)).getAll())) as unknown[];
-    return all.filter(validBest);
+    return readBests(all);
   }
 
   async putBest(best: Best): Promise<void> {
@@ -179,7 +188,12 @@ class IdbStore implements SessionStore {
       tx.onabort = () => reject(tx.error ?? new Error("The records could not be saved."));
       try {
         for (const r of records) os.put(r);
-        for (const b of bests) bs.put(b);
+        for (const b of bests) {
+          const have = bs.get(b.id);
+          have.onsuccess = () => {
+            if (replaces(readBest(have.result) ?? undefined, b)) bs.put(b);
+          };
+        }
       } catch (error) {
         tx.abort();
         reject(error instanceof Error ? error : new Error("The records could not be saved."));
@@ -191,14 +205,37 @@ class IdbStore implements SessionStore {
     await wrap((await this.store("readwrite", PIECES)).put(piece));
   }
 
+  async updatePiece(id: string, change: Partial<StoredPiece>): Promise<boolean> {
+    const db = await this.connect();
+    // read and written in one transaction, so no other write to the piece can land between the two
+    return new Promise<boolean>((resolve, reject) => {
+      const tx = db.transaction(PIECES, "readwrite");
+      const os = tx.objectStore(PIECES);
+      let found = false;
+      const read = os.get(id);
+      read.onsuccess = () => {
+        const piece: unknown = read.result;
+        if (!validPiece(piece)) return;
+        found = true;
+        os.put({ ...piece, ...change });
+      };
+      tx.oncomplete = () => resolve(found);
+      tx.onerror = () => reject(tx.error ?? new Error("The piece could not be saved."));
+      tx.onabort = () => reject(tx.error ?? new Error("The piece could not be saved."));
+    });
+  }
+
   async deletePiece(id: string): Promise<void> {
     await wrap((await this.store("readwrite", PIECES)).delete(id));
   }
 
   async list(): Promise<SessionRecord[]> {
     const all = (await wrap((await this.store("readonly")).getAll())) as unknown[];
-    // every record is checked as it is read. one of an old shape is left out and the rest still show
-    return all.map(validRecord).filter((r): r is SessionRecord => r !== null).sort((a, b) => a.startedAt.localeCompare(b.startedAt));
+    // every record is checked as it is read. one that cannot be read is counted and left where it is, so the rest
+    // still show and nothing is lost by reading
+    const read = readRecords(all);
+    this.unreadable = read.unreadable;
+    return read.records;
   }
 
   async add(record: SessionRecord): Promise<void> {
@@ -214,6 +251,8 @@ class IdbStore implements SessionStore {
 
 class MemoryStore implements SessionStore {
   readonly durable = false;
+  // a record only gets here through add, so every one can be read
+  readonly unreadable = 0;
   private records: SessionRecord[] = [];
   private pieces: StoredPiece[] = [];
   private bests: Best[] = [];
@@ -234,6 +273,12 @@ class MemoryStore implements SessionStore {
   putPiece(piece: StoredPiece): Promise<void> {
     this.pieces = [...this.pieces.filter((p) => p.id !== piece.id), piece];
     return Promise.resolve();
+  }
+
+  updatePiece(id: string, change: Partial<StoredPiece>): Promise<boolean> {
+    if (!this.pieces.some((p) => p.id === id)) return Promise.resolve(false);
+    this.pieces = this.pieces.map((p) => (p.id === id ? { ...p, ...change } : p));
+    return Promise.resolve(true);
   }
 
   deletePiece(id: string): Promise<void> {
@@ -262,7 +307,7 @@ class MemoryStore implements SessionStore {
     for (const r of records) next.set(r.id, r);
     this.records = [...next.values()];
     const nb = new Map(this.bests.map((b) => [b.id, b] as const));
-    for (const b of bests) nb.set(b.id, b);
+    for (const b of bests) if (replaces(nb.get(b.id), b)) nb.set(b.id, b);
     this.bests = [...nb.values()];
     return Promise.resolve();
   }
@@ -422,48 +467,215 @@ export function exportJson(records: SessionRecord[], now: Date = new Date(), bes
 }
 
 const isNumber = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
+const inRange = (v: unknown, min: number, max: number): v is number => isNumber(v) && v >= min && v <= max;
+const isCount = (v: unknown, max = 1_000_000): v is number => Number.isInteger(v) && inRange(v, 0, max);
+const isText = (v: unknown, min: number, max: number): v is string => typeof v === "string" && v.length >= min && v.length <= max;
 
-export function validRecord(raw: unknown): SessionRecord | null {
-  if (typeof raw !== "object" || raw === null) return null;
+// the bounds an imported or stored record must keep. a run longer than a week or a count over a million is not one this
+// Studio wrote, so it is refused rather than drawn on a chart
+const LIMITS = { durationMs: 7 * 86_400_000, speedPct: 1000, bar: 100_000, laps: 10_000, timingMs: 10_000, text: 200, problem: 500, origin: 300 } as const;
+
+function validScore(raw: unknown): LapScore | null | undefined {
+  if (raw === null || raw === undefined) return null;
+  if (typeof raw !== "object") return undefined;
+  const s = raw as Record<string, unknown>;
+  if (!["expected", "hits", "misses", "wrong", "repeats"].every((k) => isCount(s[k]))) return undefined;
+  if (!inRange(s["accuracy"], 0, 1)) return undefined;
+  if (s["timingMs"] !== null && !inRange(s["timingMs"], -LIMITS.timingMs, LIMITS.timingMs)) return undefined;
+  if ((s["late"] !== undefined && !isCount(s["late"])) || (s["notJudged"] !== undefined && !isCount(s["notJudged"]))) return undefined;
+  const score: LapScore = { expected: s["expected"] as number, hits: s["hits"] as number, misses: s["misses"] as number, wrong: s["wrong"] as number, repeats: s["repeats"] as number, accuracy: s["accuracy"] as number, timingMs: s["timingMs"] as number | null };
+  if (s["late"] !== undefined) score.late = s["late"] as number;
+  if (s["notJudged"] !== undefined) score.notJudged = s["notJudged"] as number;
+  return score;
+}
+
+// a record from an export file or the database is rebuilt field by field, so nothing the Studio does not know is kept and
+// every length and number is inside what a real run can hold. a bar range or a score missing from an older record is
+// none. what cannot be read comes back as the reason, in words that finish "Record 3: ..."
+export function readRecord(raw: unknown): SessionRecord | string {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return "it is not a record";
   const r = raw as Record<string, unknown>;
   const modes = ["melody", "rhythm", "listen"];
   const hands = ["both", "left", "right"];
-  if (typeof r["id"] !== "string" || r["id"].length === 0 || r["id"].length > 80) return null;
-  if (typeof r["pieceId"] !== "string" || typeof r["pieceTitle"] !== "string" || r["pieceTitle"].length > 200) return null;
-  if (typeof r["startedAt"] !== "string" || Number.isNaN(Date.parse(r["startedAt"]))) return null;
-  if (!modes.includes(r["mode"] as string) || !hands.includes(r["hand"] as string)) return null;
-  for (const k of ["durationMs", "speedPct", "total", "firstTime", "wrongPresses", "longestRun", "laps"]) if (!isNumber(r[k])) return null;
-  if (!Array.isArray(r["missed"]) || r["missed"].length > 128) return null;
-  const missed = r["missed"].filter((m): m is MissedKey => typeof m === "object" && m !== null && isNumber((m as MissedKey).note) && isNumber((m as MissedKey).count));
-  return { ...(r as unknown as SessionRecord), missed };
+  if (!isText(r["id"], 1, 80)) return "its id is missing or longer than 80 characters";
+  if (!isText(r["pieceId"], 1, LIMITS.text)) return "its piece id is missing or longer than 200 characters";
+  if (!isText(r["pieceTitle"], 0, LIMITS.text)) return "its piece title is missing or longer than 200 characters";
+  if (!isText(r["startedAt"], 1, 40) || Number.isNaN(Date.parse(r["startedAt"]))) return "its start time is not a date";
+  if (!modes.includes(r["mode"] as string)) return "its mode is not Melody, Rhythm or Listen";
+  if (!hands.includes(r["hand"] as string)) return "its hand is not left, right or both";
+  if (!inRange(r["durationMs"], 0, LIMITS.durationMs)) return "its length is not between 0 and a week";
+  if (!(inRange(r["speedPct"], 0, LIMITS.speedPct) && r["speedPct"] > 0)) return "its speed is not between 0 and 1000 per cent";
+  if (!["total", "firstTime", "wrongPresses", "longestRun"].every((k) => isCount(r[k]))) return "its note counts are not whole numbers up to a million";
+  if (!Number.isInteger(r["laps"]) || !inRange(r["laps"], 1, LIMITS.laps)) return "its number of laps is not between 1 and 10000";
+  const bar = (v: unknown): number | null | undefined => (v === null || v === undefined ? null : Number.isInteger(v) && inRange(v, 0, LIMITS.bar) ? v : undefined);
+  const fromBar = bar(r["fromBar"]);
+  const toBar = bar(r["toBar"]);
+  if (fromBar === undefined || toBar === undefined) return "its bar range is not whole bars";
+  const score = validScore(r["score"]);
+  if (score === undefined) return "its score is not one the scoring engine gives";
+  if (r["scoreProblem"] !== undefined && !isText(r["scoreProblem"], 0, LIMITS.problem)) return "its note from the scoring engine is longer than 500 characters";
+  if (!Array.isArray(r["missed"]) || r["missed"].length > 128) return "its list of missed keys is not a list of up to 128";
+  const missed: MissedKey[] = [];
+  for (let i = 0; i < r["missed"].length; i++) {
+    const m: unknown = r["missed"][i];
+    if (typeof m !== "object" || m === null) continue;
+    const { note, count } = m as Record<string, unknown>;
+    if (Number.isInteger(note) && inRange(note, 0, 127) && Number.isInteger(count) && inRange(count, 1, 1_000_000)) missed.push({ note, count });
+  }
+  const record: SessionRecord = {
+    id: r["id"],
+    pieceId: r["pieceId"],
+    pieceTitle: r["pieceTitle"],
+    startedAt: r["startedAt"],
+    durationMs: r["durationMs"],
+    mode: r["mode"] as Mode,
+    hand: r["hand"] as SessionRecord["hand"],
+    fromBar,
+    toBar,
+    speedPct: r["speedPct"],
+    total: r["total"] as number,
+    firstTime: r["firstTime"] as number,
+    wrongPresses: r["wrongPresses"] as number,
+    longestRun: r["longestRun"] as number,
+    score,
+    laps: r["laps"],
+    missed,
+  };
+  if (typeof r["scoreProblem"] === "string") record.scoreProblem = r["scoreProblem"];
+  return record;
 }
 
-export function validBest(raw: unknown): raw is Best {
-  if (typeof raw !== "object" || raw === null) return false;
+export function validRecord(raw: unknown): SessionRecord | null {
+  const r = readRecord(raw);
+  return typeof r === "string" ? null : r;
+}
+
+// the records in time order and how many could not be read
+export function readRecords(all: readonly unknown[]): { records: SessionRecord[]; unreadable: number } {
+  const records: SessionRecord[] = [];
+  let unreadable = 0;
+  for (let i = 0; i < all.length; i++) {
+    const r = validRecord(all[i]);
+    if (r) records.push(r);
+    else unreadable += 1;
+  }
+  records.sort((a, b) => a.startedAt.localeCompare(b.startedAt));
+  return { records, unreadable };
+}
+
+// said on Progress and on export, so a record that cannot be read is never gone without a word
+export const unreadableSentence = (n: number): string =>
+  n === 1 ? "1 saved record could not be read and is kept but not shown." : `${n} saved records could not be read and are kept but not shown.`;
+
+// a personal best from an export file or the database is rebuilt field by field like a record, so nothing the Studio
+// does not know is kept (not even a "__proto__" key) and every text and number is inside what the game writes. its id
+// must be the one the game makes from the song, the difficulty and the engine, so it cannot stand in for another best
+export function readBest(raw: unknown): Best | null {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return null;
   const b = raw as Record<string, unknown>;
-  const d = b["difficulty"] as Record<string, unknown> | undefined;
-  return (
-    typeof b["id"] === "string" && b["id"].length > 0 && b["id"].length < 200 &&
-    typeof b["songId"] === "string" && typeof b["songTitle"] === "string" && typeof b["engine"] === "string" &&
-    typeof b["achievedAt"] === "string" && !Number.isNaN(Date.parse(b["achievedAt"])) &&
-    ["accuracy", "hits", "late", "misses", "wrong", "expected"].every((k) => isNumber(b[k])) &&
-    (b["notJudged"] === undefined || isNumber(b["notJudged"])) &&
-    (b["accuracy"] as number) >= 0 && (b["accuracy"] as number) <= 1 &&
-    typeof d === "object" && d !== null && ["both", "left", "right"].includes(d["hand"] as string) && isNumber(d["speedPct"]) && (d["fromBar"] === null || isNumber(d["fromBar"])) && (d["toBar"] === null || isNumber(d["toBar"]))
-  );
+  const d = b["difficulty"];
+  if (typeof d !== "object" || d === null || Array.isArray(d)) return null;
+  const dd = d as Record<string, unknown>;
+  const hand = dd["hand"];
+  if (hand !== "both" && hand !== "left" && hand !== "right") return null;
+  if (!(inRange(dd["speedPct"], 0, LIMITS.speedPct) && dd["speedPct"] > 0)) return null;
+  const bar = (v: unknown): number | null | undefined => (v === null ? null : Number.isInteger(v) && inRange(v, 0, LIMITS.bar) ? v : undefined);
+  const fromBar = bar(dd["fromBar"]);
+  const toBar = bar(dd["toBar"]);
+  if (fromBar === undefined || toBar === undefined) return null;
+  const songId = b["songId"];
+  const songTitle = b["songTitle"];
+  const engine = b["engine"];
+  const achievedAt = b["achievedAt"];
+  if (!isText(songId, 1, LIMITS.text) || !isText(songTitle, 0, LIMITS.text) || !isText(engine, 1, 80)) return null;
+  if (!isText(achievedAt, 1, 40) || Number.isNaN(Date.parse(achievedAt))) return null;
+  if (!inRange(b["accuracy"], 0, 1)) return null;
+  const counts = ["hits", "late", "misses", "wrong", "expected"] as const;
+  if (!counts.every((k) => isCount(b[k]))) return null;
+  if (b["notJudged"] !== undefined && !isCount(b["notJudged"])) return null;
+  const difficulty = { hand, speedPct: dd["speedPct"], fromBar, toBar } as Best["difficulty"];
+  const id = bestId(songId, difficulty, engine);
+  if (b["id"] !== id) return null;
+  return {
+    id, songId, songTitle, difficulty, engine, achievedAt, accuracy: b["accuracy"],
+    hits: b["hits"] as number, late: b["late"] as number, misses: b["misses"] as number, wrong: b["wrong"] as number, expected: b["expected"] as number,
+    notJudged: (b["notJudged"] as number | undefined) ?? 0,
+  };
+}
+
+export function readBests(all: readonly unknown[]): Best[] {
+  const bests: Best[] = [];
+  for (let i = 0; i < all.length; i++) {
+    const b = readBest(all[i]);
+    if (b) bests.push(b);
+  }
+  return bests;
+}
+
+// the most bests one import takes. any past it are counted as skipped
+const MAX_IMPORT_BESTS = 5000;
+
+// an import keeps a stored best that is as good or better, by the same test as judge() in game.ts
+const replaces = (stored: Best | undefined, incoming: Best): boolean => stored === undefined || incoming.accuracy > stored.accuracy;
+
+// the four ways the importer can split the hands (hands.ts)
+const METHODS: readonly Method[] = ["track_name", "track_pitch", "channel_pitch", "pitch"];
+
+// a note is held to the importer's own limits (midi-file.ts) for its length and track. a key is 0 to 127 and a channel
+// 0 to 15
+const validNote = (n: unknown): boolean =>
+  Array.isArray(n) && n.length === 5 && inRange(n[0], 0, MAX_DURATION_MS) && inRange(n[1], 0, MAX_DURATION_MS) && Number.isInteger(n[2]) && inRange(n[2], 0, 127) && Number.isInteger(n[3]) && inRange(n[3], 0, MAX_TRACKS - 1) && Number.isInteger(n[4]) && inRange(n[4], 0, 15);
+
+// every element is visited by index, so a hole in an array is refused rather than skipped
+function everyIndex(list: readonly unknown[], ok: (v: unknown) => boolean): boolean {
+  for (let i = 0; i < list.length; i++) if (!ok(list[i])) return false;
+  return true;
+}
+
+// whether a piece is on the server linked now: sent there, sent to another server or not sent. a piece sent before the
+// address was kept counts as on the server linked now, as it did then: the first check that server answers stores its
+// address with the piece (ServerPiece)
+export function whereSent(piece: StoredPiece, base: string): "here" | "elsewhere" | "nowhere" {
+  if (piece.serverId === null) return "nowhere";
+  return piece.serverBase === undefined || piece.serverBase === base ? "here" : "elsewhere";
 }
 
 export function validPiece(raw: unknown): raw is StoredPiece {
   if (typeof raw !== "object" || raw === null) return false;
   const p = raw as Record<string, unknown>;
-  return typeof p["id"] === "string" && typeof p["title"] === "string" && Array.isArray(p["notes"]) && Array.isArray(p["guess"]) && p["guess"].length === p["notes"].length && isNumber(p["tempo"]) && isNumber(p["beatsPerBar"]) && typeof p["corrections"] === "object" && p["corrections"] !== null;
+  if (!isText(p["id"], 1, LIMITS.text) || !isText(p["title"], 0, LIMITS.text) || !isText(p["fileName"], 0, LIMITS.text)) return false;
+  if (!isText(p["importedAt"], 1, 40) || Number.isNaN(Date.parse(p["importedAt"]))) return false;
+  // the method names a key of the explanations, so only the four real ones may pass (never "constructor" or the like)
+  if (!METHODS.includes(p["method"] as Method)) return false;
+  if (!inRange(p["lengthMs"], 0, MAX_DURATION_MS)) return false;
+  if (!(p["serverId"] === null || isText(p["serverId"], 1, LIMITS.text))) return false;
+  // the server a piece was sent to (whereSent). older records have none
+  // a server origin can be a 253 character host with a scheme and port, so it gets its own bound above the text one
+  if (!(p["serverBase"] === undefined || isText(p["serverBase"], 1, LIMITS.origin))) return false;
+  if (!(p["file"] === null || (p["file"] instanceof Uint8Array && p["file"].byteLength <= MAX_BYTES))) return false;
+  if (!Array.isArray(p["notes"]) || p["notes"].length > MAX_NOTES || !everyIndex(p["notes"], validNote)) return false;
+  if (!Array.isArray(p["guess"]) || p["guess"].length !== p["notes"].length || !everyIndex(p["guess"], (h) => h === "l" || h === "r")) return false;
+  if (!(inRange(p["tempo"], 0, 1000) && p["tempo"] > 0) || !(Number.isInteger(p["beatsPerBar"]) && inRange(p["beatsPerBar"], 1, 64))) return false;
+  const c = p["corrections"];
+  if (typeof c !== "object" || c === null || Array.isArray(c)) return false;
+  const count = p["notes"].length;
+  return Object.entries(c).every(([k, v]) => /^(0|[1-9]\d*)$/.test(k) && Number(k) < count && (v === "left" || v === "right"));
 }
 
 export const MAX_IMPORT_BYTES = 20 * 1024 * 1024;
 export const MAX_IMPORT_SESSIONS = 20000;
 
+// a record of an import that was not taken: where it was in the file, its id if it had one and why, in words
+export interface Skipped {
+  index: number;
+  id: string | null;
+  reason: string;
+}
+
+export type ParsedExport = { ok: true; sessions: SessionRecord[]; bests: Best[]; skipped: Skipped[]; skippedBests: number } | { ok: false; reason: string };
+
 // reads an export file and says what is wrong when it cannot. nothing is trusted: size, count and every field is checked
-export function parseExport(text: string): { ok: true; sessions: SessionRecord[]; bests: Best[]; skipped: number } | { ok: false; reason: string } {
+export function parseExport(text: string): ParsedExport {
   if (text.length > MAX_IMPORT_BYTES) return { ok: false, reason: "That file is larger than 20 MB, which is more than a Studio export holds." };
   let data: unknown;
   try {
@@ -477,12 +689,41 @@ export function parseExport(text: string): { ok: true; sessions: SessionRecord[]
   if (!Array.isArray(file.sessions)) return { ok: false, reason: "That export has no list of sessions." };
   if (file.sessions.length > MAX_IMPORT_SESSIONS) return { ok: false, reason: `That export holds more than ${MAX_IMPORT_SESSIONS} sessions.` };
   const sessions: SessionRecord[] = [];
-  let skipped = 0;
-  for (const raw of file.sessions) {
-    const ok = validRecord(raw);
-    if (ok) sessions.push(ok);
-    else skipped += 1;
+  const skipped: Skipped[] = [];
+  for (let index = 0; index < file.sessions.length; index++) {
+    const raw: unknown = file.sessions[index];
+    const read = readRecord(raw);
+    if (typeof read !== "string") {
+      sessions.push(read);
+      continue;
+    }
+    const id = typeof raw === "object" && raw !== null ? (raw as { id?: unknown }).id : undefined;
+    // control and format characters (a right-to-left override among them) are taken out, so the id shown is the id read
+    const shown = typeof id === "string" ? id.replace(/[\p{Cc}\p{Cf}]/gu, "").slice(0, 80) : "";
+    skipped.push({ index, id: shown.length > 0 ? shown : null, reason: read });
   }
-  const bests = Array.isArray(file.bests) ? file.bests.slice(0, 5000).filter(validBest) : [];
-  return { ok: true, sessions, bests, skipped };
+  const offered: unknown[] = Array.isArray(file.bests) ? file.bests.slice(0, MAX_IMPORT_BESTS) : [];
+  // a hand-edited file can name one best twice. only the better one is kept, since the database compares each against
+  // what it already holds and not against the others in the same file
+  const better = new Map<string, Best>();
+  const readable = readBests(offered);
+  for (const b of readable) if (replaces(better.get(b.id), b)) better.set(b.id, b);
+  const bests = [...better.values()];
+  const extra = Array.isArray(file.bests) ? Math.max(0, file.bests.length - MAX_IMPORT_BESTS) : 0;
+  return { ok: true, sessions, bests, skipped, skippedBests: offered.length - readable.length + extra };
+}
+
+// the sentence after an import: how many came in and, for the first few that did not, which and why
+export function importSentence(r: { sessions: readonly SessionRecord[]; skipped: readonly Skipped[]; skippedBests: number }): string {
+  const n = r.sessions.length;
+  const parts = [`Imported ${n} ${n === 1 ? "session" : "sessions"}.`];
+  const k = r.skipped.length;
+  if (k > 0) {
+    parts.push(`${k} could not be read and ${k === 1 ? "was" : "were"} skipped.`);
+    for (const s of r.skipped.slice(0, 3)) parts.push(`Record ${s.index + 1}${s.id ? ` (${s.id})` : ""}: ${s.reason}.`);
+    if (k > 3) parts.push(`And ${k - 3} more.`);
+  }
+  const b = r.skippedBests;
+  if (b > 0) parts.push(`${b} personal ${b === 1 ? "best" : "bests"} could not be read and ${b === 1 ? "was" : "were"} skipped.`);
+  return parts.join(" ");
 }

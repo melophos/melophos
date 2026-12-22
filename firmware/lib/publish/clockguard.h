@@ -32,6 +32,7 @@ namespace melophos {
 // is the authority on time (it is the server's clock that decides whether a session's date is accepted and the
 // hub already talks to it over TLS with certificate checks). offerServer() takes `server_time` from the answer
 // to GET /api/v1/device:
+//   - a synced time older than the build (less a day) is ignored, as an SNTP reply is
 //   - with no time yet, the clock is set to it
 //   - within kServerToleranceS of the hub's clock the clock is snapped to it (the hub is confirmed right)
 //   - further out the hub's clock is CORRECTED to the server's, SNTP is distrusted (its replies are ignored)
@@ -85,8 +86,9 @@ class ClockGuard : public WallClock {
     Lock none_;
     Lock *lock_;
     bool have_ = false;
-    int64_t base_ = 0;  // believed epoch at anchorMs_
-    uint32_t anchorMs_ = 0;
+    // believed epoch at anchorMs_. Both move forward together on every read (nowLocked), under the lock
+    mutable int64_t base_ = 0;
+    mutable uint32_t anchorMs_ = 0;
     uint32_t creditSinceMs_ = 0;  // when the time was last set by agreement or first taken
     int64_t used_ = 0;            // forward allowance spent since then
     bool pending_ = false;

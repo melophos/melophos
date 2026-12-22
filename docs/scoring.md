@@ -72,7 +72,7 @@ A reading's clock is an anchor (a press time paired with a written time), a temp
 - **One note out of time or a move.** An onset outside the window moves the anchor to it and keeps the old anchor for one more onset. If the next onset fits the old anchor, that press was one note out of time. If it fits the new one, the beat has moved. Inside the window the anchor moves half way to each press.
 - **Hands apart.** How far apart the hands sit is learnt only from notes written together, an eighth of the difference at a time, up to 120 ms each way. Two hands playing the same written moment are one onset and get one judgement.
 - **Warm-up.** Timing is not judged for the first 3 onsets after a start, a pause or a jump, nor before the tempo has been measured three times.
-- **A pause.** A silence is a pause when it is longer than each of three lengths: `pause_ms` (2.5 s), two and a half of the piece's mean gap over the next 8 groups at the reading's tempo and twice the player's last gap between presses. A pause keeps the tempo and forgets the beat. After it a press may be the next note within 4 onsets of the place. It may also be a note up to where the clock from before the pause says the piece has run on, so a hand counting a long rest is found.
+- **A pause.** A silence is a pause when it is longer than each of three lengths: `pause_ms` (2.5 s by default, from 0.5 s to 60 s), two and a half of the piece's mean gap over the next 8 groups at the reading's tempo and twice the player's last gap between presses. A pause keeps the tempo and forgets the beat. After it a press may be the next note within 4 onsets of the place. It may also be a note up to where the clock from before the pause says the piece has run on, so a hand counting a long rest is found.
 
 Tests, each on the textures it names and no others:
 
@@ -100,7 +100,7 @@ Tests: `the_window_is_a_quarter_of_the_gap_between_notes_with_a_floor`, `rubato_
 
 ### Another place
 
-When a press does not fit, the engine looks for other places. It takes the rarest pitch among the last 8 presses that strained the reading and tries each place the piece has it: up to 4 from where the session began, then those nearest the present place, at most 1 028. A cheap check counts how many of the last 8 presses are found around each place, in order and about as far apart in the score as they were in time. The best 3 are replayed. So is the session's start when it fits as well as any. A replay starts from the first press that fits it and, when that reaches back over presses the reading was happy with, also from the first press that strained the reading.
+When a press does not fit, the engine looks for other places. It takes the rarest pitch among the last 8 presses that strained the reading and tries each place the piece has it: up to 4 from where the session began, then those nearest the present place, at most 1 024 in all. A cheap check counts how many of the last 8 presses are found around each place, in order and about as far apart in the score as they were in time. The best 3 are replayed. So is the session's start when it fits as well as any. A replay starts from the first press that fits it and, when that reaches back over presses the reading was happy with, also from the first press that strained the reading.
 
 Each replay is a **reading under test**: its own place and clock, starting with the player's tempo and kept between half and four thirds of it. At most 6 are kept, each for at most 24 presses. Each reads every new press. One replaces the reported reading when all of these hold:
 
@@ -120,7 +120,7 @@ The Studio knows things the engine would otherwise guess. Each is optional.
 | --- | --- |
 | The written time the learner starts from (`start_ms`) | The first press is read there and judged at once. Without it the engine expects the top, is not sure of the place until three presses have matched and searches as soon as a press does not fit |
 | The hand or hands practised (`practise`) | With one hand named, the other hand's notes are never matched. A press that fits no note of the hand practised, on a key that the other hand has written near the place, is left **unsure** and takes no further part: it is not credited, it is not called wrong and it does not disturb the reading of the hand practised. The rule is the same whether the learner slips on to one such key or plays the other hand all the way through. A key that neither hand has there is wrong as usual. A key that the hand practised also has coming is read as that hand's note: where the two hands share their keys the engine cannot tell whose press it was. The summary reports the named hand. It needs hand labels |
-| A jump the learner asked for (`jump_to` live, `jumps` in a batch) | The next press is read from that written time. Notes played before and played again are repeats |
+| A jump the learner asked for (`jump_to` live, `jumps` in a batch) | The next press is read from that written time. Notes played before and played again are repeats. In a batch each jump names the press it comes before, so a jump at or past the number of presses is refused (`BadJump`) |
 
 Tests: `a_start_from_a_later_bar_is_found_and_never_called_wrong`, `the_hand_named_for_practice_is_the_only_one_matched`, `a_stated_jump_is_followed_and_replayed_notes_are_repeats`, `a_stated_jump_in_a_batch_is_the_live_jump`.
 
@@ -167,11 +167,11 @@ Test: `the_summary_is_what_the_events_say`.
 | Longest piece | 100 000 notes. A longer piece is refused with an error |
 | Presses in one session or one call | 216 000 (six hours at ten a second). More are refused |
 | Work for one press while following | Up to 16 notes of the press's pitch on each side of the place, in each of at most 7 readings |
-| Work for one press that searches | At most 1 028 places, each checked against 8 presses and 16 notes a press, then at most 8 replays of 8 presses |
+| Work for one press that searches | At most 1 024 places, each checked against the other 7 of the last 8 presses and up to 16 notes a press. Then at most 8 replays of up to 8 presses: the 3 places that fit best and the place the session began at, each replayed from up to two presses |
 | Memory per session | The piece (about 60 bytes a note) and at most 7 readings of at most 48 presses |
 | Memory per press | Nothing kept: at most 48 events are sent again |
 
-A test counts units of work for every press of two hostile sessions of 30 000 presses, on a 2 000 and a 100 000 note piece in which one pitch comes back every other note. It checks each press against a ceiling of 151 584 units, checks that the second half of the session costs no more than the first and checks that no more than 7 readings are held (`the_work_per_press_has_a_ceiling_that_does_not_grow_with_the_session`).
+A test counts units of work for every press of two hostile sessions of 30 000 presses, on a 2 000 and a 100 000 note piece in which one pitch comes back every other note. It checks each press against a ceiling of 151 072 units: 1 024 places by 8 (the 7 presses and the place itself) by 16 notes, plus 20 000 for following and replays. It also checks that the second half of the session costs no more than the first and that no more than 7 readings are held (`the_work_per_press_has_a_ceiling_that_does_not_grow_with_the_session`). A unit test checks that a search on a key the piece has 3 000 times looks at exactly 1 024 places (`a_search_looks_at_no_more_than_1024_places`).
 
 ## The test material
 
@@ -260,7 +260,7 @@ In this table a wrong press called right counts presses read as a hit, a late no
 
 - An exact performance (`cargo run --release --example bench`): a median of 0.5 to 0.6 microseconds a press, p99 under 1 microsecond and a worst press of 31 microseconds, whatever the length of the piece and whatever the `band`. A whole 100 000 note performance in one call took 56 ms. That figure holds for exact playing only.
 - A messy session costs far more, because every press that does not fit starts a search. Held-out set C's long session (200 000 presses of a child's mixture of mistakes on a piece of 26 640 notes, timed live from Python) took 6.6 seconds: a mean of 33 microseconds a press, a median of 2, p99 of 361 and a worst press of 0.53 ms. The follower it reviewed took 14.9 seconds for the same session.
-- The worst case is a search over a very long piece in which a few pitches come back all the time. Scattered presses over such a piece of 100 000 notes make every press search up to 1 028 places: median 261 microseconds, p99 304, worst 352.
+- The worst case is a search over a very long piece in which a few pitches come back all the time. Scattered presses over such a piece of 100 000 notes make every press search up to 1 024 places: median 261 microseconds, p99 304, worst 352.
 
 ## Limits
 
@@ -283,7 +283,7 @@ In this table a wrong press called right counts presses read as a hit, a late no
 
 ## Floating point and the three builds
 
-Every decision is made with integers: clocks, tempo, errors and the comparison of readings. Floating point appears only in the final divisions of `finish` (accuracy, played accuracy and mean error). Each is a single division of two values below 2^24 that convert exactly, which is correctly rounded on every target. The first pass sums its errors in 64 bits. Native, WebAssembly and Python builds therefore give the same bits. The Node and Python tests compare a digest of every event and every summary number of all 1 814 corpus cases with the native `golden.json`, in a batch and as a live session.
+Every decision is made with integers: clocks, tempo, errors and the comparison of readings. Floating point appears only in the final divisions of `finish` (accuracy, played accuracy and mean error). The counts are below 2^24 under the limits, so they convert to `f32` exactly. The sum of timing errors is kept in 64 bits and can pass 2^24 (100 000 hits a second out sum to 10^8), so it is rounded to the nearest `f32` before the division. Both the conversion and the division round to nearest with ties to even, as IEEE 754 requires, so the result can differ from the exact quotient but never between targets. `score` sums its errors the same way. Native, WebAssembly and Python builds therefore give the same bits. The Node and Python tests compare a digest of every event and every summary number of all 1 814 corpus cases with the native `golden.json`, in a batch and as a live session.
 
 ## What real recordings would need
 

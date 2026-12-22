@@ -99,7 +99,7 @@ def test_pair_prints_the_code_saves_the_secret_and_waits_for_the_owner(tmp_path,
 
     real = simulator.Client
     monkeypatch.setattr(
-        simulator, "Client", lambda server: real(server, transport=httpx.MockTransport(handler))
+        simulator, "Client", lambda server, **kw: real(server, transport=httpx.MockTransport(handler), **kw)
     )
     path = tmp_path / "c.json"
     creds = simulator.pair("http://server.test", path, wait_s=5, poll_s=0)
@@ -119,7 +119,7 @@ def test_pair_gives_up_when_the_code_is_never_typed(tmp_path, monkeypatch):
 
     real = simulator.Client
     monkeypatch.setattr(
-        simulator, "Client", lambda server: real(server, transport=httpx.MockTransport(handler))
+        simulator, "Client", lambda server, **kw: real(server, transport=httpx.MockTransport(handler), **kw)
     )
     with pytest.raises(SystemExit, match="expired"):
         simulator.pair("http://server.test", tmp_path / "c.json", wait_s=0.05, poll_s=0.01)

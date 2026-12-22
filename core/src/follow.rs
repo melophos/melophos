@@ -100,6 +100,9 @@ const MAX_SKEW_MS: i64 = 240;
 const MAX_RELOCATE_U8: u8 = 8;
 /// Largest `window_ms` value.
 const MAX_WINDOW_MS: u32 = 10_000;
+/// Smallest and largest `pause_ms` values.
+const MIN_PAUSE_MS: u32 = 500;
+const MAX_PAUSE_MS: u32 = 60_000;
 const NONE: u32 = u32::MAX;
 
 /// How the follower is tuned.
@@ -113,7 +116,10 @@ pub struct FollowConfig {
     /// Chord groups ahead of the player's place a press may be matched to without
     /// a search, from 4 to 256.
     pub band: u16,
-    /// A silence longer than this re-anchors the clock at the next note.
+    /// A silence must be longer than this to count as a pause, from 500 to 60 000 ms. A
+    /// silence is a pause only when it is also longer than two and a half of the
+    /// piece's mean gap ahead at the tempo played and twice the player's last gap.
+    /// A pause keeps the tempo and re-anchors the clock at the next note.
     pub pause_ms: u32,
     /// Expected notes closer than this to the first of a chord form one group.
     pub chord_ms: u32,
@@ -381,7 +387,7 @@ impl fmt::Display for FollowError {
             ),
             Self::BadJump { index } => write!(
                 f,
-                "jump {index} must name a press from 0 to the number of presses, in rising order"
+                "jump {index} must name a press, from 0 to one less than the number of presses, in rising order and at most {MAX_PLAYED} jumps"
             ),
             Self::BadConfig(why) => write!(f, "bad configuration: {why}"),
         }
@@ -710,7 +716,11 @@ impl Clock {
         let (pt, ps) = self.span_last[line];
         if s > ps && t > pt {
             let (wd, ws) = self.span_worst[line];
-            if ws == 0 || (t - pt) * ws > wd * (s - ps) {
+            // the slower of two intervals, compared as cross products. no run has
+            // overflowed here, unlike the comparison below, but each factor is a
+            // span of up to 2^32 ms, so the products are taken in 128 bits as a
+            // precaution: that gives the same answer wherever 64 bits did
+            if ws == 0 || wide(t - pt) * wide(ws) > wide(wd) * wide(s - ps) {
                 self.span_worst[line] = (t - pt, s - ps);
             }
         }
@@ -723,7 +733,10 @@ impl Clock {
                 let (wd, ws) = self.span_worst[line];
                 if ws > 0 && ds > ws && dt > wd {
                     let (rt, rs) = (dt - wd, ds - ws);
-                    if wd * rs * 10 > 17 * rt * ws {
+                    // these products can pass 2^63 when presses and notes are days
+                    // apart (tests/extremes.rs holds a case), so they are taken in
+                    // 128 bits
+                    if wide(wd) * wide(rs) * 10 > 17 * wide(rt) * wide(ws) {
                         dt = rt;
                         ds = rs;
                     }
@@ -1059,6 +1072,46 @@ struct Piece {
 impl Piece {
     fn window(&self, clock: &Clock, note: &PNote) -> i64 {
         (i64::from(note.beat) * clock.period / UNIT / 4).max(i64::from(self.config.window_ms))
+    }
+
+    /// The places a search looks at for a press of `pitch`, at most
+    /// [`MAX_SEARCH`] in all: a restart from where the session began first (up
+    /// to 4 places from `top` on), then the places nearest `front`. Also says
+    /// how many came from `top`.
+    fn search_order(&self, pitch: u8, top: i64, front: i64) -> (Vec<u32>, usize) {
+        let places = &self.by_pitch[usize::from(pitch)];
+        let mut order: Vec<u32> = Vec::new();
+        let top_from = places.partition_point(|&n| i64::from(self.notes[n as usize].t) < top);
+        let split = places.partition_point(|&n| i64::from(self.notes[n as usize].t) < front);
+        for &n in places[top_from..].iter().take(4) {
+            order.push(n);
+        }
+        let top_count = order.len();
+        let (mut below, mut above) = (split, split);
+        while order.len() < MAX_SEARCH && (below > 0 || above < places.len()) {
+            let lower = below.checked_sub(1).map(|i| places[i]);
+            let upper = places.get(above).copied();
+            let dist = |n: u32| (i64::from(self.notes[n as usize].t) - front).abs();
+            let n = match (lower, upper) {
+                (Some(l), Some(u)) if dist(l) <= dist(u) => {
+                    below -= 1;
+                    l
+                }
+                (_, Some(u)) => {
+                    above += 1;
+                    u
+                }
+                (Some(l), None) => {
+                    below -= 1;
+                    l
+                }
+                (None, None) => break,
+            };
+            if !order[..order.len().min(4)].contains(&n) {
+                order.push(n);
+            }
+        }
+        (order, top_count)
     }
 
     /// How early a press may be for a note still to come: a share of the step
@@ -2474,41 +2527,11 @@ impl Follower {
         else {
             return;
         };
-        let places = &piece.by_pitch[usize::from(seq[pivot].pitch)];
-        // a restart from where the session began first, then the places nearest the present one
-        let mut order: Vec<u32> = Vec::new();
-        let top = self.main.replay_from.min(self.main.front);
-        let top_from = places.partition_point(|&n| i64::from(piece.notes[n as usize].t) < top);
-        let split =
-            places.partition_point(|&n| i64::from(piece.notes[n as usize].t) < self.main.front);
-        for &n in places[top_from..].iter().take(4) {
-            order.push(n);
-        }
-        let top_count = order.len();
-        let (mut below, mut above) = (split, split);
-        while order.len() < MAX_SEARCH && (below > 0 || above < places.len()) {
-            let lower = below.checked_sub(1).map(|i| places[i]);
-            let upper = places.get(above).copied();
-            let dist = |n: u32| (i64::from(piece.notes[n as usize].t) - self.main.front).abs();
-            let n = match (lower, upper) {
-                (Some(l), Some(u)) if dist(l) <= dist(u) => {
-                    below -= 1;
-                    l
-                }
-                (_, Some(u)) => {
-                    above += 1;
-                    u
-                }
-                (Some(l), None) => {
-                    below -= 1;
-                    l
-                }
-                (None, None) => break,
-            };
-            if !order[..order.len().min(4)].contains(&n) {
-                order.push(n);
-            }
-        }
+        let (order, top_count) = piece.search_order(
+            seq[pivot].pitch,
+            self.main.replay_from.min(self.main.front),
+            self.main.front,
+        );
         // a cheap check of each place: how many of the presses are found around it,
         // in order and about as far apart in the score as they were in time
         let period = self.main.clock.period;
@@ -2935,6 +2958,11 @@ fn told_apart(main: &[Slot], from: usize, alt: &[Slot], echo_ms: u32) -> u32 {
     total
 }
 
+/// A product of spans of time, which may not fit in 64 bits.
+fn wide(v: i64) -> i128 {
+    i128::from(v)
+}
+
 fn speed_of(period: i64) -> u32 {
     u32::try_from(UNIT * UNIT / period.max(1)).unwrap_or(u32::MAX)
 }
@@ -2946,8 +2974,8 @@ fn validate(config: FollowConfig) -> Result<(), FollowError> {
     if !(4..=256).contains(&config.band) {
         return Err(FollowError::BadConfig("band must be from 4 to 256"));
     }
-    if config.pause_ms < 500 {
-        return Err(FollowError::BadConfig("pause_ms must be at least 500"));
+    if !(MIN_PAUSE_MS..=MAX_PAUSE_MS).contains(&config.pause_ms) {
+        return Err(FollowError::BadConfig("pause_ms must be from 500 to 60000"));
     }
     if config.chord_ms > 1_000 {
         return Err(FollowError::BadConfig("chord_ms must be at most 1000"));
@@ -2983,8 +3011,10 @@ fn share(numerator: u64, denominator: u64) -> f32 {
 
 #[allow(clippy::cast_precision_loss)]
 fn ratio(numerator: u64, denominator: u64) -> f32 {
-    // both values are below 2^24 under the engine's limits, so each converts
-    // exactly and the one division is correctly rounded on every target
+    // the counts are below 2^24 under the engine's limits, so they convert
+    // exactly. a sum of timing errors can pass 2^24 and is then rounded to the
+    // nearest f32 first. both steps are IEEE 754 round to nearest, even on a
+    // tie, so every target gives the same bits
     numerator as f32 / denominator as f32
 }
 
@@ -3023,7 +3053,8 @@ pub fn follow_with_hands(
 ///
 /// # Errors
 /// As [`follow_with_hands`]. Also [`FollowError::PractiseNeedsHands`] and
-/// [`FollowError::BadJump`] for a jump past the last press or out of order.
+/// [`FollowError::BadJump`] for a jump that names no press (at or past the
+/// number of presses), a jump out of order or more jumps than [`MAX_PLAYED`].
 pub fn follow_session(
     expected: &[Note],
     hands: &[Hand],
@@ -3035,8 +3066,14 @@ pub fn follow_session(
     if played.len() > MAX_PLAYED {
         return Err(FollowError::TooManyPlayed);
     }
+    if jumps.len() > MAX_PLAYED {
+        return Err(FollowError::BadJump {
+            index: small(MAX_PLAYED),
+        });
+    }
     for (i, &(at, _)) in jumps.iter().enumerate() {
-        if at as usize > played.len() || (i > 0 && jumps[i - 1].0 > at) {
+        // a jump comes before a press: one at the end would never be applied
+        if at as usize >= played.len() || (i > 0 && jumps[i - 1].0 > at) {
             return Err(FollowError::BadJump { index: small(i) });
         }
     }
@@ -3599,6 +3636,42 @@ mod tests {
             assert_eq!((score.hits, score.wrong, score.repeats), (30, 0, 15));
             assert_eq!(events[15].expected_index, Some(0));
         }
+    }
+
+    #[test]
+    fn a_search_looks_at_no_more_than_1024_places() {
+        // a key that comes 3 000 times could send a search to every one of them.
+        // docs/scoring.md gives 1 024 as the bound and the work ceiling in
+        // tests/properties.rs rests on it
+        let expected: Vec<Note> = (0..3_000)
+            .map(|i| Note {
+                t_ms: i * 100,
+                note: 60,
+            })
+            .collect();
+        let follower = Follower::new(&expected, FollowConfig::default()).unwrap();
+        let (order, top) = follower.piece.search_order(60, 0, 150_000);
+        assert_eq!((order.len(), top), (1_024, 4));
+        // the restart first, then the places nearest the present one, each once
+        let t = |n: u32| i64::from(follower.piece.notes[n as usize].t);
+        let first: Vec<i64> = order[..4].iter().map(|&n| t(n)).collect();
+        assert_eq!(first, [0, 100, 200, 300]);
+        let rest: Vec<i64> = order[4..].iter().map(|&n| (t(n) - 150_000).abs()).collect();
+        assert!(rest.windows(2).all(|w| w[0] <= w[1]));
+        // 1 020 places taken from both sides end 51 000 ms away. a walk down one side alone also
+        // grows in distance but ends twice as far
+        assert_eq!(rest.last(), Some(&51_000));
+        let mut once = order.clone();
+        once.sort_unstable();
+        once.dedup();
+        assert_eq!(once.len(), order.len());
+        // from the start the walk crosses the restart places, which must not be taken twice
+        let (cross, _) = follower.piece.search_order(60, 0, 0);
+        assert_eq!(cross.len(), 1_024);
+        let mut once = cross.clone();
+        once.sort_unstable();
+        once.dedup();
+        assert_eq!(once.len(), cross.len());
     }
 
     #[test]

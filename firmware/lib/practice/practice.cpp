@@ -21,6 +21,25 @@ uint8_t popcount8(uint8_t v) {
 
 }  // namespace
 
+const char kStepRule[] = "a step holds 1 to 4 different notes from 0 to 127";
+
+bool stepFollowsRule(const LessonStep &step) {
+    if (step.count == 0 || step.count > kMaxStepNotes) {
+        return false;
+    }
+    for (uint8_t n = 0; n < step.count; n++) {
+        if (step.notes[n] > 127) {
+            return false;
+        }
+        for (uint8_t m = 0; m < n; m++) {
+            if (step.notes[m] == step.notes[n]) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
 bool validateLesson(const Lesson &lesson, char *message, size_t cap) {
     auto no = [&](const char *why) {
         snprintf(message, cap, "%s", why);
@@ -34,16 +53,11 @@ bool validateLesson(const Lesson &lesson, char *message, size_t cap) {
     }
     for (uint16_t i = 0; i < lesson.count; i++) {
         const LessonStep &s = lesson.steps[i];
-        if (s.count == 0 || s.count > kMaxStepNotes) {
-            return no("a step must hold 1 to 4 notes");
+        if (!stepFollowsRule(s)) {
+            return no(kStepRule);
         }
         if (i > 0 && s.startTick <= lesson.steps[i - 1].startTick) {
             return no("steps must be in time order with no two at the same time");
-        }
-        for (uint8_t n = 0; n < s.count; n++) {
-            if (s.notes[n] > 127) {
-                return no("a lesson note is above 127");
-            }
         }
     }
     return true;
@@ -210,6 +224,17 @@ void PracticeEngine::onNote(const NoteEvent &event) {
         } else {
             resolveOverdue(now);
         }
+        return;
+    }
+    // the count-in is for getting ready: a note before it ends that answers no step is shown as played, never wrong.
+    // only until the first step's window opens, though: from then a stray note is wrong, as it is at every later
+    // step, so a mash just before the first beat cannot score a hit for free. judged by the note's own time, so a
+    // late tick cannot turn a note after the count-in into a free one. a rhythm lesson always has a first step
+    if (mode_ == Mode::Rhythm && settings_.countInBeats > 0 &&
+        since(now, startMs_ + (uint32_t)settings_.countInBeats * 60000u / settings_.bpm) < 0 &&
+        since(now, targetMs(0) - settings_.windowMs) < 0) {
+        removePlayed(event.note);
+        addEvent(event.note, LightRole::Played, now, false);
         return;
     }
     score_.wrong++;

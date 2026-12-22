@@ -1,0 +1,1 @@
+{"id": "dense", "name": "Strip of 301 LEDs a metre", "type": "keyboard", "notes": {"lowest": 21, "highest": 108}, "geometry": {"white_key_mm": 23.5}, "leds": {"layout": "strip", "density_per_m": 301}}

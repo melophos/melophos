@@ -12,11 +12,15 @@ namespace melophos {
 // practice engine and push a frame to the strip when it changed.
 //
 // Latency budget, key press to light data latched (modelled, not measured):
-//   transport    MIDI jack 1 ms (3 bytes at 31250 baud) | USB 1 ms poll | Bluetooth up to 15 ms interval
-//   loop         up to 1 ms until the next pass
+//   transport    MIDI jack 1 ms (3 bytes at 31250 baud) | USB 1 ms poll | Bluetooth one connection interval,
+//                7.5 to 15 ms or more
+//   loop         up to 5.7 ms until the next pass: a pass that has just sent a frame is blocked by the strip
 //   logic        under 0.1 ms: the work is bounded by kMaxEventsPerStep and 48 cues
 //   strip out    180 LEDs x 30 us + 300 us reset = 5.7 ms
-//   total        jack or USB at most 8.7 ms, Bluetooth at most 22.7 ms
+//   total        jack or USB about 13 ms (1 + 6 + 6), Bluetooth about 27 ms at a 15 ms interval. Each is the worst
+//                case of the modelled steps, not counting the rest of the loop (pollSerialCommands, ble.poll,
+//                console.poll, network.poll and the other work in loop() also run between two passes)
+// docs/practice-modes.md gives the same figures.
 // The tests hold the first three to a fake clock and charge the strip time.
 // everything that wants to see each note as it leaves the bus: the session
 // recorder and the MQTT note batcher

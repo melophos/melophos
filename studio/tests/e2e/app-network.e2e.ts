@@ -4,7 +4,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { name, noteOff, noteOn, smf, track } from "../lib/smf";
 
-const VIEWS = ["/", "/try", "/library", "/piece/twinkle", "/practise/twinkle", "/practise/brother-john?mode=rhythm", "/practise/twinkle?mode=listen", "/devices", "/settings/display", "/settings/notes", "/settings/sound", "/settings/input", "/settings/data", "/settings/server", "/progress", "/progress/twinkle", "/about", "/diagnostics", "/nowhere"];
+const VIEWS = ["/", "/try", "/library", "/piece/twinkle", "/practise/twinkle", "/practise/brother-john?mode=rhythm", "/practise/twinkle?mode=listen", "/devices", "/settings/display", "/settings/notes", "/settings/sound", "/settings/input", "/settings/data", "/settings/server", "/progress", "/progress/twinkle", "/about", "/diagnostics", "/room", `/room/AAAAAAAAAAAAAAAAAAAAAA/mpr_${"A".repeat(43)}`, "/nowhere"];
 
 const MIDI = Buffer.from(smf([track([name("Right hand"), noteOn(0, 0, 72), noteOff(240, 0, 72), noteOn(0, 0, 74), noteOff(240, 0, 74)]), track([name("Left hand"), noteOn(0, 1, 48), noteOff(480, 1, 48)])]));
 
@@ -31,11 +31,25 @@ test("the Studio requests nothing but the saved server address", async ({ page, 
       if (url.pathname === "/api/v1/devices") return json([]);
       if (url.pathname === "/api/v1/sessions") return json({ items: [], next_cursor: null });
       if (url.pathname === "/api/v1/auth/me") return json({ events_used: 0, events_limit: 10, storage_full: false });
+      if (url.pathname === "/api/v1/rooms" && route.request().method() === "POST")
+        return json({ room_id: "AAAAAAAAAAAAAAAAAAAAAA", join_token: `mpr_${"A".repeat(43)}`, join_expires_in: 1800, idle_expires_in: 600, socket_path: "/api/v1/rooms/AAAAAAAAAAAAAAAAAAAAAA/ws", ice_servers: [] }, 201);
       if (url.pathname === "/api/v1/songs") return json({ id: "s1", title: "t", import_state: "queued", note_count: null, hands_method: null, hands_edited: false, import_error: null }, 202);
       return json({ status: "ok" });
     }
     outside.push(`${route.request().method()} ${route.request().url()}`);
     return route.abort();
+  });
+  // every socket too: the room's goes to the saved server and any other is refused
+  await context.routeWebSocket(/.*/, (ws) => {
+    const url = new URL(ws.url());
+    if (url.host === "own.test") {
+      server.push(`SOCKET ${url.protocol}${url.pathname}`);
+      // the room route answers the hello with joined and nobody else there yet
+      ws.onMessage(() => ws.send(JSON.stringify({ type: "joined", role: "teacher", peer: false, ice_servers: [] })));
+      return;
+    }
+    outside.push(`SOCKET ${ws.url()}`);
+    void ws.close();
   });
 
   // 1. a fresh visit to every view, with no server saved
@@ -70,8 +84,18 @@ test("the Studio requests nothing but the saved server address", async ({ page, 
   await visit(page, "/progress");
   await visit(page, "/library");
   await page.getByRole("link", { name: /^t\b/ }).first().click();
+  await page.getByTestId("rights-confirm").check();
   await page.getByRole("button", { name: "Send this piece to my server" }).click();
   await expect(page.getByTestId("server-piece-message")).toContainText("Sent");
+  // a room, made by the saved server and joined with its button: the socket goes to the saved server's room route and
+  // nowhere else
+  await visit(page, "/room");
+  await page.getByTestId("room-make").click();
+  await expect(page.getByTestId("room-link")).toHaveValue(/#\/room\/AAAAAAAAAAAAAAAAAAAAAA\/mpr_A{43}$/);
+  expect(server).toContain("POST /api/v1/rooms");
+  await page.getByTestId("room-join").click();
+  await expect(page.getByTestId("room-state")).toHaveAttribute("data-state", "waiting");
+  expect(server).toContain("SOCKET wss:/api/v1/rooms/AAAAAAAAAAAAAAAAAAAAAA/ws");
   expect(server.length).toBeGreaterThan(3);
   expect(outside, "requests to any origin other than the saved server").toEqual([]);
 });

@@ -51,8 +51,38 @@ const worker: Plugin = {
   },
 };
 
+// the Progress page loads on demand, so a visit that opens straight on it would wait for the main script to arrive
+// and run before its own scripts were even asked for. that wait put its Lighthouse LCP over budget. a modulepreload
+// link for each of them lets the browser fetch them alongside the main script. they are about 8 kB gzip and the
+// service worker fetches every built file on the first visit anyway, so other pages only see them arrive sooner.
+// plain link tags need no inline script, which the content security policy forbids
+const preloadProgress: Plugin = {
+  name: "melophos-preload-progress",
+  apply: "build",
+  transformIndexHtml: {
+    order: "post",
+    handler(_html, ctx) {
+      const bundle = ctx.bundle;
+      if (!bundle) return [];
+      const chunks = Object.values(bundle).filter((c) => c.type === "chunk");
+      const progress = chunks.find((c) => c.facadeModuleId?.endsWith("/src/app/views/Progress.tsx"));
+      if (!progress) throw new Error("the Progress chunk is missing, so its preload links cannot be written");
+      const files = new Set<string>();
+      const add = (name: string): void => {
+        const chunk = chunks.find((c) => c.fileName === name);
+        // the entry is already loaded by its own script tag
+        if (!chunk || chunk.isEntry || files.has(name)) return;
+        files.add(name);
+        chunk.imports.forEach(add);
+      };
+      add(progress.fileName);
+      return [...files].map((f) => ({ tag: "link", attrs: { rel: "modulepreload", crossorigin: true, href: `/${f}` }, injectTo: "head" as const }));
+    },
+  },
+};
+
 export default defineConfig({
-  plugins: [policy, worker],
+  plugins: [policy, worker, preloadProgress],
   define: {
     __STUDIO_VERSION__: JSON.stringify(version),
     __STUDIO_COMMIT__: JSON.stringify(commit()),

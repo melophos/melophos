@@ -1,13 +1,35 @@
 """The module's interface: types, defaults, errors, pickling and thread behaviour."""
 
+import inspect
 import pickle
 import threading
 import time
+from collections import OrderedDict, UserList, deque
+from collections.abc import Mapping, Sequence
+from types import MappingProxyType
 
 import melophos_core as mc
 import pytest
 
 PIECE = [(0, 60), (500, 62), (1000, 64), (1500, 65)]
+
+
+class _Counted(Sequence):
+    """A sequence that counts the items read from it and fails if it is iterated."""
+
+    def __init__(self, items):
+        self.items = list(items)
+        self.read = 0
+
+    def __len__(self):
+        return len(self.items)
+
+    def __getitem__(self, i):
+        self.read += 1
+        return self.items[i]
+
+    def __iter__(self):
+        raise AssertionError("this sequence is read by its length and its items, never iterated")
 
 
 def test_the_package_ships_type_information():
@@ -100,6 +122,155 @@ def test_input_of_the_wrong_shape_raises_a_type_error_that_says_what_is_wrong(ba
         mc.follow([], bad)
 
 
+@pytest.mark.parametrize(
+    ("call", "says"),
+    [
+        (lambda: mc.follow([], [{0, 60}]), r"played\[0\] must be a \(time_ms, note\) pair, not set"),
+        (lambda: mc.follow([{0: "a", 60: "b"}], []), r"expected\[0\] must be a \(time_ms, note\) pair, not dict"),
+        (lambda: mc.follow([frozenset({500, 60})], []), r"expected\[0\] must be a \(time_ms, note\) pair, not frozenset"),
+        (lambda: mc.follow([], [b"\x00<"]), r"played\[0\] must be a \(time_ms, note\) pair, not bytes"),
+        (lambda: mc.follow([], [bytearray(b"\x00<")]), r"played\[0\] must be a \(time_ms, note\) pair, not bytearray"),
+        (lambda: mc.score([], [{0, 60}]), r"played\[0\] must be a \(time_ms, note\) pair, not set"),
+        (lambda: mc.Follower([{0, 60}]), r"expected\[0\] must be a \(time_ms, note\) pair, not set"),
+        (lambda: mc.follow(PIECE, PIECE, jumps=[{1: 0, 0: 0}]), r"jumps\[0\] must be a \(press_index, to_ms\) pair, not dict"),
+        (lambda: mc.follow(PIECE, PIECE, jumps=[{1, 0}]), r"jumps\[0\] must be a \(press_index, to_ms\) pair, not set"),
+        (lambda: mc.follow(PIECE, PIECE, jumps=[b"\x01\x00"]), r"jumps\[0\] must be a \(press_index, to_ms\) pair, not bytes"),
+        # a memoryview is bytes read a byte at a time too
+        (lambda: mc.follow([], [memoryview(b"\x00<")]), r"played\[0\] must be a \(time_ms, note\) pair, not memoryview"),
+        (lambda: mc.follow(PIECE, PIECE, jumps=[memoryview(b"\x01\x00")]), r"jumps\[0\] must be a \(press_index, to_ms\) pair, not memoryview"),
+    ],
+)
+def test_a_set_a_dict_or_bytes_is_not_a_pair(call, says):
+    # a dict would be read by its keys and a set in an order that is not the caller's
+    with pytest.raises(TypeError, match=says):
+        call()
+
+
+class _UnreadSet(set):
+    """A set that fails if anything is read from it."""
+
+    def __iter__(self):
+        raise AssertionError("the set was read")
+
+    def __len__(self):
+        raise AssertionError("the set was read")
+
+
+class _UnreadMapping(Mapping):
+    """A mapping that fails if anything is read from it."""
+
+    def __getitem__(self, key):
+        raise AssertionError("the mapping was read")
+
+    def __iter__(self):
+        raise AssertionError("the mapping was read")
+
+    def __len__(self):
+        raise AssertionError("the mapping was read")
+
+
+class _FrozenSub(frozenset):
+    """A subclass is refused as its base is: the check is by kind, not by exact type."""
+
+
+class _StrSub(str):
+    pass
+
+
+class _BytesSub(bytes):
+    pass
+
+
+class _ByteArraySub(bytearray):
+    pass
+
+
+_UNORDERED = [
+    ({(0, 60), (500, 62)}, "set"),
+    (frozenset({(0, 60)}), "frozenset"),
+    (_FrozenSub({(0, 60)}), "_FrozenSub"),
+    ({(0, 60): None}, "dict"),
+    (OrderedDict({(0, 60): None}), "OrderedDict"),
+    (MappingProxyType({(0, 60): None}), "mappingproxy"),
+    (_UnreadSet(), "_UnreadSet"),
+    (_UnreadMapping(), "_UnreadMapping"),
+    ("ab", "str"),
+    (_StrSub("ab"), "_StrSub"),
+    (b"ab", "bytes"),
+    (_BytesSub(b"ab"), "_BytesSub"),
+    (bytearray(b"ab"), "bytearray"),
+    (_ByteArraySub(b"ab"), "_ByteArraySub"),
+]
+
+
+@pytest.mark.parametrize(("value", "kind"), _UNORDERED, ids=[kind for _, kind in _UNORDERED])
+def test_a_set_a_mapping_or_text_is_refused_as_a_list_before_it_is_read(value, kind):
+    # a set has no order of its own, so a score read from one would depend on hashing. a mapping yields only its keys
+    calls = [
+        ("expected", lambda v: mc.follow(v, PIECE)),
+        ("played", lambda v: mc.follow(PIECE, v)),
+        ("played", lambda v: mc.score(PIECE, v)),
+        ("expected", lambda v: mc.Follower(v)),
+        ("jumps", lambda v: mc.follow(PIECE, PIECE, jumps=v)),
+    ]
+    for name, call in calls:
+        shape = r"\(press_index, to_ms\)" if name == "jumps" else r"\(time_ms, note\)"
+        with pytest.raises(TypeError, match=rf"^{name} must be a sequence of {shape} pairs, not {kind}$"):
+            call(value)
+
+
+@pytest.mark.parametrize("jumps", [5, 1.5, True, object()])
+def test_jumps_that_are_no_list_are_refused_by_name(jumps):
+    with pytest.raises(TypeError, match=r"^jumps must be a sequence of \(press_index, to_ms\) pairs$"):
+        mc.follow(PIECE, PIECE, jumps=jumps)
+
+
+def test_an_ordered_list_of_any_kind_is_still_read():
+    want = mc.follow(PIECE, PIECE)
+    for played in (tuple(PIECE), deque(PIECE), UserList(PIECE), iter(PIECE), (p for p in PIECE), map(tuple, PIECE)):
+        assert mc.follow(PIECE, played) == want
+    jumped = mc.follow(PIECE, PIECE, jumps=[(1, 0)])
+    for jumps in (((1, 0),), deque([(1, 0)]), iter([(1, 0)]), (j for j in [(1, 0)])):
+        assert mc.follow(PIECE, PIECE, jumps=jumps) == jumped
+
+
+def test_any_sequence_of_two_items_is_a_pair():
+    assert mc.follow(PIECE[:2], [UserList(p) for p in PIECE[:2]]).score.hits == 2
+    assert mc.follow(PIECE, PIECE, jumps=[UserList([1, 0])]) == mc.follow(PIECE, PIECE, jumps=[(1, 0)])
+
+
+def test_a_pair_is_read_by_its_length_and_two_items():
+    pair = _Counted([0, 60])
+    assert mc.follow([(0, 60)], [pair]).score.hits == 1
+    assert pair.read == 2
+    long = _Counted(range(1_000))
+    with pytest.raises(TypeError, match=r"played\[0\] must be a \(time_ms, note\) pair, got 1000 items"):
+        mc.follow([], [long])
+    jump = _Counted(range(5))
+    with pytest.raises(TypeError, match=r"jumps\[0\] must be a \(press_index, to_ms\) pair, got 5 items"):
+        mc.follow(PIECE, PIECE, jumps=[jump])
+    assert (long.read, jump.read) == (0, 0)
+
+
+@pytest.mark.parametrize("pair", [(0, 60, 1, 2), [0, 60, 1, 2]])
+def test_a_long_pair_is_refused_with_its_real_length(pair):
+    with pytest.raises(TypeError, match=r"played\[0\] must be a \(time_ms, note\) pair, got 4 items"):
+        mc.follow([], [pair])
+    with pytest.raises(TypeError, match=r"jumps\[0\] must be a \(press_index, to_ms\) pair, got 4 items"):
+        mc.follow(PIECE, PIECE, jumps=[pair])
+
+
+def test_a_huge_tuple_pair_is_refused_without_being_copied():
+    huge = (0,) * 5_000_000
+    start = time.perf_counter()
+    with pytest.raises(TypeError, match="got 5000000 items"):
+        mc.follow([], [huge])
+    with pytest.raises(TypeError, match="got 5000000 items"):
+        mc.follow(PIECE, PIECE, jumps=[huge])
+    # the length alone refuses it, so the time does not grow with the size
+    assert time.perf_counter() - start < 0.25
+
+
 def test_a_bool_is_not_a_setting():
     with pytest.raises(TypeError, match="window_ms must be an int, not a bool"):
         mc.follow(PIECE, PIECE, window_ms=True)
@@ -116,6 +287,9 @@ def test_a_bad_configuration_names_the_field():
         mc.follow([], [], relocate_after=9)
     with pytest.raises(mc.ScoringError, match="pause_ms"):
         mc.follow([], [], pause_ms=10)
+    with pytest.raises(mc.ScoringError, match="pause_ms"):
+        mc.follow([], [], pause_ms=60_001)
+    assert mc.follow([], [], pause_ms=60_000).score.accuracy == 1.0
     with pytest.raises(mc.ScoringError, match="window_ms"):
         mc.follow([], [], window_ms=10_001)
 
@@ -180,6 +354,46 @@ def test_a_hand_played_alone_is_reported_as_that_hand():
         mc.follow(piece, right, hands=hands[:-1])
     with pytest.raises(mc.ScoringError, match=r"hands\[0\]"):
         mc.follow(piece, right, hands=["middle"] * len(piece))
+    # an empty list is no labels, as in the Rust crate and the WebAssembly build
+    assert mc.follow(piece, right, hands=[]) == mc.follow(piece, right)
+    assert mc.Follower(piece, hands=[]).push(*right[0]) == mc.Follower(piece).push(*right[0])
+    assert mc.follow(piece, right, hands=()) == mc.follow(piece, right)
+    # any sequence of labels will do
+    assert mc.follow(piece, right, hands=tuple(hands)) == mc.follow(piece, right, hands=hands)
+    assert mc.follow(piece, right, hands=UserList(hands)) == mc.follow(piece, right, hands=hands)
+
+
+@pytest.mark.parametrize(
+    ("labels", "kind"),
+    [
+        (b"", "bytes"),
+        (bytearray(), "bytearray"),
+        (memoryview(b""), "memoryview"),
+        ({}, "dict"),
+        ({0: "left"}, "dict"),
+        ({"left"}, "set"),
+        ("left", "str"),
+    ],
+)
+def test_hand_labels_must_be_a_sequence(labels, kind):
+    # bytes and an empty dict were once taken as no labels and a dict was read by its keys
+    piece = PIECE[:1]
+    says = rf"hands must be a sequence of \"left\", \"right\" or None, not {kind}"
+    with pytest.raises(TypeError, match=says):
+        mc.follow(piece, piece, hands=labels)
+    with pytest.raises(TypeError, match=says):
+        mc.Follower(piece, hands=labels)
+
+
+def test_hand_labels_of_the_wrong_length_give_the_real_count():
+    with pytest.raises(mc.ScoringError, match="10 hand labels for 4 notes: give one per note or none"):
+        mc.follow(PIECE, PIECE, hands=["left"] * 10)
+    with pytest.raises(mc.ScoringError, match="3 hand labels for 4 notes"):
+        mc.follow(PIECE, PIECE, hands=["left"] * 3)
+    long = _Counted(["left"] * 1_000)
+    with pytest.raises(mc.ScoringError, match="1000 hand labels for 4 notes"):
+        mc.Follower(PIECE, hands=long)
+    assert long.read == 0
 
 
 def test_every_result_pickles_and_comes_back_equal():
@@ -279,6 +493,9 @@ def test_a_stated_jump_is_followed_live_and_in_a_batch():
         mc.follow(piece, played, jumps=[(99, 0)])
     with pytest.raises(TypeError):
         mc.follow(piece, played, jumps=[(1, 2, 3)])
+    # a jump at the end comes before no press and would never be applied
+    with pytest.raises(mc.ScoringError, match="jump"):
+        mc.follow(piece, played, jumps=[(len(played), 0)])
 
 
 def test_a_press_that_cannot_be_placed_is_unsure_and_counts_neither_way():
@@ -292,3 +509,28 @@ def test_a_press_that_cannot_be_placed_is_unsure_and_counts_neither_way():
     assert (result.score.unsure, result.score.wrong) == (1, 0)
     assert result.score.accuracy == pytest.approx(result.score.hits / 16)
     assert pickle.loads(pickle.dumps(result)) == result
+
+
+def _endless(item):
+    while True:
+        yield item
+
+
+def test_an_endless_iterable_is_refused_without_reading_it_all():
+    import itertools
+
+    # a pair that never ends is read only as far as its third item
+    with pytest.raises(TypeError, match="pair"):
+        mc.follow(PIECE, [itertools.count()])
+    with pytest.raises(TypeError, match="pair"):
+        mc.follow(PIECE, PIECE, jumps=[itertools.count()])
+    # a list of jumps that never ends stops at the most a session can hold
+    with pytest.raises(mc.ScoringError, match="jumps"):
+        mc.follow(PIECE, PIECE, jumps=_endless((0, 0)))
+    with pytest.raises(mc.ScoringError, match="played"):
+        mc.follow(PIECE, _endless((0, 60)))
+    # hand labels must be a sequence, so a generator is refused before anything is read from it
+    labels = _endless("left")
+    with pytest.raises(TypeError, match="hands must be a sequence"):
+        mc.follow(PIECE, PIECE, hands=labels)
+    assert inspect.getgeneratorstate(labels) == inspect.GEN_CREATED

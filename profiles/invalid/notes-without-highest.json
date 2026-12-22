@@ -1,0 +1,1 @@
+{ "id": "no-highest", "name": "Notes without the highest", "type": "keyboard", "notes": { "lowest": 21 }, "geometry": { "white_key_mm": 23.5 }, "leds": { "layout": "per-key" } }

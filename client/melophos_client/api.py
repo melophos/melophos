@@ -15,9 +15,14 @@ class Client:
         device_id: str | None = None,
         device_secret: str | None = None,
         transport: httpx.BaseTransport | None = None,
+        trust_env: bool = True,
     ) -> None:
         self._http = httpx.Client(
-            base_url=base_url.rstrip("/"), timeout=timeout, follow_redirects=False, transport=transport
+            base_url=base_url.rstrip("/"),
+            timeout=timeout,
+            follow_redirects=False,
+            transport=transport,
+            trust_env=trust_env,
         )
         self.token = token
         self.device_id = device_id
@@ -66,18 +71,30 @@ class Client:
     def sessions(
         self, device_id: str | None = None, limit: int | None = None, cursor: str | None = None
     ) -> dict[str, Any]:
-        """One page: `{"items": [...], "next_cursor": ...}`."""
-        params = {k: v for k, v in {"device_id": device_id, "limit": limit, "cursor": cursor}.items() if v}
+        """One page: `{"items": [...], "next_cursor": ...}`. `limit` is 1 or more when given."""
+        if limit is not None and limit < 1:
+            # the server answers a limit below 1 with 422, so the mistake is named here instead
+            raise ValueError(f"limit must be 1 or more, got {limit}")
+        # None is "not given", so only the values the caller gave are sent
+        given = {"device_id": device_id, "limit": limit, "cursor": cursor}
+        params = {k: v for k, v in given.items() if v is not None}
         return self._get("/api/v1/sessions", self._account(), params)
 
     def iter_sessions(self, device_id: str | None = None) -> Iterator[dict[str, Any]]:
         cursor: str | None = None
+        seen: set[str] = set()
         while True:
             page = self.sessions(device_id=device_id, cursor=cursor)
             yield from page["items"]
             cursor = page["next_cursor"]
             if cursor is None:
                 return
+            # a cursor the server has already given would read the same pages again for ever
+            if cursor in seen:
+                raise RuntimeError(
+                    f"the server gave the cursor {cursor!r} twice: stopping rather than looping"
+                )
+            seen.add(cursor)
 
     def _get(
         self, path: str, headers: dict[str, str] | None = None, params: dict[str, Any] | None = None

@@ -58,6 +58,42 @@ void test_lessons_from_outside_are_bounded() {
     TEST_ASSERT_FALSE(e.start(Mode::Rhythm, kLesson, s, 0, msg, sizeof msg));
 }
 
+// a key is pressed once per step, so a step names each note once. The engine refuses a note twice whatever
+// built the lesson, in the words the serial loader prints. The loader checks a typed step with the same rule
+void test_a_step_with_a_note_twice_is_refused_whatever_built_the_lesson() {
+    char msg[80];
+    TEST_ASSERT_EQUAL_STRING("a step holds 1 to 4 different notes from 0 to 127", kStepRule);
+    LessonStep twice[] = {{0, 2, {60, 60}, 0}};
+    TEST_ASSERT_FALSE(validateLesson(Lesson{twice, 1}, msg, sizeof msg));
+    TEST_ASSERT_EQUAL_STRING(kStepRule, msg);
+    LessonStep lastNote[] = {{0, 4, {60, 64, 67, 64}, 0}};
+    TEST_ASSERT_FALSE(validateLesson(Lesson{lastNote, 1}, msg, sizeof msg));
+    LessonStep laterStep[] = {{0, 1, {60}, 0}, {4, 3, {62, 65, 62}, 0x4}};
+    TEST_ASSERT_FALSE(validateLesson(Lesson{laterStep, 2}, msg, sizeof msg));
+    TEST_ASSERT_EQUAL_STRING(kStepRule, msg);
+    for (Mode m : {Mode::Melody, Mode::Rhythm, Mode::Listen}) {
+        PracticeEngine e;
+        msg[0] = '\0';
+        TEST_ASSERT_FALSE(e.start(m, Lesson{laterStep, 2}, PracticeSettings(), 0, msg, sizeof msg));
+        TEST_ASSERT_EQUAL_STRING(kStepRule, msg);
+        TEST_ASSERT_TRUE(e.mode() == Mode::Off);
+    }
+    // the other limits on one step give the same words
+    LessonStep high[] = {{0, 1, {128}, 0}};
+    TEST_ASSERT_FALSE(validateLesson(Lesson{high, 1}, msg, sizeof msg));
+    TEST_ASSERT_EQUAL_STRING(kStepRule, msg);
+    LessonStep none[] = {{0, 0, {}, 0}};
+    TEST_ASSERT_FALSE(validateLesson(Lesson{none, 1}, msg, sizeof msg));
+    TEST_ASSERT_EQUAL_STRING(kStepRule, msg);
+    TEST_ASSERT_FALSE(stepFollowsRule(twice[0]));
+    TEST_ASSERT_FALSE(stepFollowsRule(lastNote[0]));
+    TEST_ASSERT_FALSE(stepFollowsRule(laterStep[1]));
+    // four different notes are a chord and the same note in two steps is two presses
+    LessonStep chord[] = {{0, 4, {60, 64, 67, 72}, 0}, {4, 1, {60}, 0}, {8, 2, {0, 127}, 0x1}};
+    TEST_ASSERT_TRUE(stepFollowsRule(chord[0]));
+    TEST_ASSERT_TRUE(validateLesson(Lesson{chord, 3}, msg, sizeof msg));
+}
+
 void test_melody_waits_for_the_right_note_for_as_long_as_it_takes() {
     PracticeEngine e;
     char msg[80];
@@ -567,9 +603,167 @@ void test_unchanged_frames_are_not_pushed_to_the_strip() {
     TEST_ASSERT_EQUAL(shows, sink.shows);
 }
 
+// a note during the count-in is the player warming up: it lights as played and is never scored wrong. A note
+// inside the first step's window is still scored, even before the count-in has ended
+void test_notes_in_the_rhythm_count_in_are_not_scored_wrong() {
+    PracticeEngine e;
+    char msg[80];
+    PracticeSettings s;
+    s.bpm = 120;
+    s.windowMs = 200;
+    TEST_ASSERT_TRUE(e.start(Mode::Rhythm, kLesson, s, 1000, msg, sizeof msg));  // step 0 is due at 3000
+    e.tick(1500);
+    e.onNote(on(64, 1500));
+    e.onNote(on(60, 2000));
+    TEST_ASSERT_EQUAL(0, e.score().wrong);
+    TEST_ASSERT_TRUE(hasCue(e, 1500, LightRole::Played, 64));
+    TEST_ASSERT_FALSE(hasCue(e, 1500, LightRole::Wrong, 64));
+    e.onNote(on(60, 2850));  // 150 ms early, inside the window
+    TEST_ASSERT_EQUAL(1, e.score().early);
+    TEST_ASSERT_EQUAL(0, e.score().wrong);
+    e.tick(3000);
+    e.onNote(on(70, 3100));  // after the count-in a stray note is wrong again
+    TEST_ASSERT_EQUAL(1, e.score().wrong);
+}
+
+// the count-in frees a stray note only while it lasts. When the first step comes later than the count-in's end a
+// stray note in between is wrong, as it is at any later step
+void test_a_stray_note_after_the_count_in_is_wrong_before_a_later_first_step() {
+    PracticeEngine e;
+    char msg[80];
+    PracticeSettings s;
+    s.bpm = 120;
+    s.windowMs = 200;
+    s.countInBeats = 4;
+    const LessonStep steps[] = {{16, 1, {60}, 0}, {20, 1, {62}, 0}};
+    // the count-in ends at 3000 and the first step is due at 5000, so its window opens at 4800
+    TEST_ASSERT_TRUE(e.start(Mode::Rhythm, Lesson{steps, 2}, s, 1000, msg, sizeof msg));
+    e.onNote(on(70, 2999));
+    TEST_ASSERT_EQUAL(0, e.score().wrong);
+    e.onNote(on(70, 3000));
+    TEST_ASSERT_EQUAL(1, e.score().wrong);
+    e.onNote(on(70, 3500));
+    TEST_ASSERT_EQUAL(2, e.score().wrong);
+}
+
+static int litIndex(const Rgb *px, size_t n) {
+    for (size_t i = 0; i < n; i++) {
+        if (px[i].r || px[i].g || px[i].b) {
+            return (int)i;
+        }
+    }
+    return -1;
+}
+
+// the approach dot sits below the target key on the keyboard whichever way the strip runs. It is never on an
+// offset LED before the bar
+void test_the_approach_dot_is_mirrored_on_a_reversed_bar_and_stays_on_the_bar() {
+    RenderSettings rs;
+    Rgb px[180];
+    CueList list;
+    list.count = 1;
+    list.cue[0] = Cue{60, LightRole::Upcoming, 2, false, false, 0};
+    renderFrame(kPiano, list, 0, rs, px, 88);
+    TEST_ASSERT_EQUAL(37, litIndex(px, 88));  // C4 is LED 39, two keys below is 37
+    KeyboardProfile reversed = kPiano;
+    reversed.reversed = true;
+    renderFrame(reversed, list, 0, rs, px, 88);
+    TEST_ASSERT_EQUAL(50, litIndex(px, 88));  // C4 is LED 48, two keys below is 50 on a reversed bar
+    KeyboardProfile offset{21, 108, 23.5f, LedLayout::PerKey, 0.0f, 5, false};
+    list.cue[0].note = 21;  // the lowest key: LED 5. Two below would be an offset LED, so the dot stays on the key
+    renderFrame(offset, list, 0, rs, px, 93);
+    TEST_ASSERT_EQUAL(5, litIndex(px, 93));
+    offset.reversed = true;
+    list.cue[0].note = 21;  // now the lowest key is the last LED (92) with nothing below it
+    renderFrame(offset, list, 0, rs, px, 93);
+    TEST_ASSERT_EQUAL(92, litIndex(px, 93));
+    list.cue[0].note = 23;  // B0 is LED 90 and two keys below is 92
+    renderFrame(offset, list, 0, rs, px, 93);
+    TEST_ASSERT_EQUAL(92, litIndex(px, 93));
+}
+
+// a note in the count-in is free only until the first step's window opens. From there it is scored as at any step,
+// a wrong one included. At 120 bpm with a 200 ms window the count-in ends and step 0 is due at 3000, so its window
+// opens at 2800
+void test_a_wrong_note_inside_the_first_steps_window_is_scored_even_in_the_count_in() {
+    char msg[80];
+    PracticeSettings s;
+    s.bpm = 120;
+    s.windowMs = 200;
+    {
+        PracticeEngine e;
+        TEST_ASSERT_TRUE(e.start(Mode::Rhythm, kLesson, s, 1000, msg, sizeof msg));
+        e.onNote(on(70, 2799));  // a millisecond before the window: free
+        TEST_ASSERT_EQUAL(0, e.score().wrong);
+        TEST_ASSERT_TRUE(hasCue(e, 2799, LightRole::Played, 70));
+        e.onNote(on(71, 2800));  // the window is open: wrong
+        TEST_ASSERT_EQUAL(1, e.score().wrong);
+        TEST_ASSERT_TRUE(hasCue(e, 2800, LightRole::Wrong, 71));
+        e.onNote(on(60, 2800));  // the step's own note there is early
+        TEST_ASSERT_EQUAL(1, e.score().early);
+        TEST_ASSERT_TRUE(e.phase() == Phase::CountIn);  // all of it before the count-in ended
+    }
+    {
+        PracticeEngine e;
+        TEST_ASSERT_TRUE(e.start(Mode::Rhythm, kLesson, s, 1000, msg, sizeof msg));
+        e.onNote(on(70, 3000));  // a stray note exactly as the count-in ends
+        TEST_ASSERT_EQUAL(1, e.score().wrong);
+    }
+    // twelve keys mashed 50 ms before a step: the step's note is a hit and the other eleven are wrong, at step 0 inside
+    // the count-in as at step 1 after it
+    for (int step = 0; step < 2; step++) {
+        PracticeEngine e;
+        TEST_ASSERT_TRUE(e.start(Mode::Rhythm, kLesson, s, 1000, msg, sizeof msg));
+        if (step == 1) {
+            e.tick(3000);
+            e.onNote(on(60, 3000));
+        }
+        for (uint8_t note = 60; note < 72; note++) {
+            e.onNote(on(note, (uint32_t)(2950 + 500 * step)));
+        }
+        TEST_ASSERT_EQUAL(step + 1, e.score().hits);
+        TEST_ASSERT_EQUAL(11, e.score().wrong);
+    }
+}
+
+// the dot never leaves the bar by even one LED when the hub's buffer is longer than the bar. It never lands past the
+// buffer when the buffer is shorter either: where it would, it shows on the target
+void test_the_approach_dot_never_overshoots_the_bar_or_the_buffer() {
+    RenderSettings rs;
+    Rgb px[180];
+    CueList list;
+    list.count = 1;
+    KeyboardProfile p{21, 108, 23.5f, LedLayout::PerKey, 0.0f, 5, true};  // 93 LEDs, reversed: A0 is the last, 92
+    list.cue[0] = Cue{22, LightRole::Upcoming, 2, false, false, 0};       // A#0 is LED 91: two below would be 93
+    renderFrame(p, list, 0, rs, px, 180);  // the hub renders into all 180 LEDs whatever the bar's length
+    TEST_ASSERT_EQUAL(91, litIndex(px, 180));
+    TEST_ASSERT_TRUE(px[93].r == 0 && px[93].g == 0 && px[93].b == 0);
+    list.cue[0].note = 23;  // B0 is LED 90 and its dot 92 is on the bar, but past a buffer of 92
+    renderFrame(p, list, 0, rs, px, 92);
+    TEST_ASSERT_EQUAL(90, litIndex(px, 92));
+    renderFrame(p, list, 0, rs, px, 93);  // with room for it the dot is there
+    TEST_ASSERT_EQUAL(92, litIndex(px, 93));
+}
+
+// a dot may land on the first LED of the bar, the one just after the offset
+void test_the_approach_dot_can_light_the_first_led_of_the_bar() {
+    RenderSettings rs;
+    Rgb px[88];
+    CueList list;
+    list.count = 1;
+    KeyboardProfile p = kPiano;
+    list.cue[0] = Cue{23, LightRole::Upcoming, 2, false, false, 0};  // B0 is LED 2 and its dot LED 0
+    renderFrame(p, list, 0, rs, px, 88);
+    TEST_ASSERT_EQUAL(0, litIndex(px, 88));
+    p.offset = 5;  // B0 is LED 7 and its dot LED 5
+    renderFrame(p, list, 0, rs, px, 88);
+    TEST_ASSERT_EQUAL(5, litIndex(px, 88));
+}
+
 int main() {
     UNITY_BEGIN();
     RUN_TEST(test_lessons_from_outside_are_bounded);
+    RUN_TEST(test_a_step_with_a_note_twice_is_refused_whatever_built_the_lesson);
     RUN_TEST(test_melody_waits_for_the_right_note_for_as_long_as_it_takes);
     RUN_TEST(test_melody_chord_in_any_order_and_note_off_does_not_count);
     RUN_TEST(test_rhythm_scores_hits_early_late_missed_and_wrong);
@@ -594,5 +788,11 @@ int main() {
     RUN_TEST(test_a_burst_is_drained_in_bounded_passes_and_overflow_is_counted);
     RUN_TEST(test_the_ceiling_is_the_boards_figure_and_the_last_step_before_the_strip);
     RUN_TEST(test_unchanged_frames_are_not_pushed_to_the_strip);
+    RUN_TEST(test_notes_in_the_rhythm_count_in_are_not_scored_wrong);
+    RUN_TEST(test_the_approach_dot_is_mirrored_on_a_reversed_bar_and_stays_on_the_bar);
+    RUN_TEST(test_a_wrong_note_inside_the_first_steps_window_is_scored_even_in_the_count_in);
+    RUN_TEST(test_the_approach_dot_never_overshoots_the_bar_or_the_buffer);
+    RUN_TEST(test_a_stray_note_after_the_count_in_is_wrong_before_a_later_first_step);
+    RUN_TEST(test_the_approach_dot_can_light_the_first_led_of_the_bar);
     return UNITY_END();
 }

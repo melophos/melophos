@@ -1,0 +1,10 @@
+# the Python tools the firmware CI job installs. Each package named here is pinned to an exact version. What they pull in
+# is not pinned, so a later run can still get newer versions of their own dependencies.
+# platformio builds and tests, cryptography is for tools/sign_image.py, jsonschema for ../profiles/check_profiles.py and
+# pydantic for test/contract_check.py (which reads the server's models). cryptography and pydantic match
+# server/requirements.lock
+platformio==6.2.0
+cryptography==50.0.2
+jsonschema==4.26.0
+pydantic==2.14.4
+pydantic-core==2.50.5

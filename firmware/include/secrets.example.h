@@ -14,5 +14,5 @@
 #define UPDATE_PUBKEY_BYTES 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
 #define UPDATE_MANIFEST_URL "https://updates.example.invalid/melophos/manifest.bin"
 #define UPDATE_IMAGE_URL "https://updates.example.invalid/melophos/firmware.bin"
-// the CA certificate (PEM) that signs the update server's TLS certificate
-#define UPDATE_CA_CERT "-----BEGIN CERTIFICATE-----\nREPLACE\n-----END CERTIFICATE-----\n"
+// there is no update certificate here: the update server's certificate must chain to the certificate
+// authority provisioned into the hub, the same one the broker's does

@@ -3,6 +3,11 @@
 # publish is a fast-forward.
 # the copies credit the automation account, since the monorepo is where each
 # change is reviewed and attributed; messages and dates stay as they are.
+# which commits are credited and to whom comes from three repository variables,
+# so no address is written into this file:
+#   SPLIT_SOURCE_EMAIL  the author email whose commits are credited to the account
+#   SPLIT_AUTHOR_NAME   the account's name in the copies
+#   SPLIT_AUTHOR_EMAIL  the account's email in the copies
 
 name: Publish components
 
@@ -21,23 +26,35 @@ concurrency:
 jobs:
   publish:
     name: Publish ${{ matrix.folder }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
         folder: [firmware, hardware, core, server, studio, client, profiles, docs, discord]
     steps:
-      - name: Check for the publishing token
+      - name: Check for the publishing token and the author mapping
         id: token
         env:
           SPLIT_TOKEN: ${{ secrets.SPLIT_TOKEN }}
+          SPLIT_SOURCE_EMAIL: ${{ vars.SPLIT_SOURCE_EMAIL }}
+          SPLIT_AUTHOR_NAME: ${{ vars.SPLIT_AUTHOR_NAME }}
+          SPLIT_AUTHOR_EMAIL: ${{ vars.SPLIT_AUTHOR_EMAIL }}
         run: |
-          if [ -n "$SPLIT_TOKEN" ]; then
-            echo "present=true" >> "$GITHUB_OUTPUT"
-          else
+          if [ -z "$SPLIT_TOKEN" ]; then
             echo "SPLIT_TOKEN is not set, nothing was published" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
           fi
+          # with a token but no mapping the copies would carry the wrong author, so the run stops instead
+          missing=""
+          [ -n "$SPLIT_SOURCE_EMAIL" ] || missing="$missing SPLIT_SOURCE_EMAIL"
+          [ -n "$SPLIT_AUTHOR_NAME" ] || missing="$missing SPLIT_AUTHOR_NAME"
+          [ -n "$SPLIT_AUTHOR_EMAIL" ] || missing="$missing SPLIT_AUTHOR_EMAIL"
+          if [ -n "$missing" ]; then
+            echo "::error::the repository variables$missing are not set, so nothing was published"
+            exit 1
+          fi
+          echo "present=true" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: steps.token.outputs.present == 'true'
         with:
@@ -49,16 +66,26 @@ jobs:
         if: steps.token.outputs.present == 'true'
         env:
           SPLIT_TOKEN: ${{ secrets.SPLIT_TOKEN }}
+          SPLIT_SOURCE_EMAIL: ${{ vars.SPLIT_SOURCE_EMAIL }}
+          SPLIT_AUTHOR_NAME: ${{ vars.SPLIT_AUTHOR_NAME }}
+          SPLIT_AUTHOR_EMAIL: ${{ vars.SPLIT_AUTHOR_EMAIL }}
           FOLDER: ${{ matrix.folder }}
           FILTER_BRANCH_SQUELCH_WARNING: "1"
         run: |
           git subtree split --prefix="$FOLDER" --branch "publish-$FOLDER"
           git filter-branch --env-filter '
-            if [ "$GIT_AUTHOR_EMAIL" = "code@isaacadjei.me" ]; then
-              export GIT_AUTHOR_NAME="Zac Bot" GIT_AUTHOR_EMAIL="automation@isaacadjei.me"
+            if [ "$GIT_AUTHOR_EMAIL" = "$SPLIT_SOURCE_EMAIL" ]; then
+              export GIT_AUTHOR_NAME="$SPLIT_AUTHOR_NAME" GIT_AUTHOR_EMAIL="$SPLIT_AUTHOR_EMAIL"
             fi
-            if [ "$GIT_COMMITTER_EMAIL" = "code@isaacadjei.me" ]; then
-              export GIT_COMMITTER_NAME="Zac Bot" GIT_COMMITTER_EMAIL="automation@isaacadjei.me"
+            if [ "$GIT_COMMITTER_EMAIL" = "$SPLIT_SOURCE_EMAIL" ]; then
+              export GIT_COMMITTER_NAME="$SPLIT_AUTHOR_NAME" GIT_COMMITTER_EMAIL="$SPLIT_AUTHOR_EMAIL"
             fi
           ' "publish-$FOLDER"
-          git push "https://x-access-token:${SPLIT_TOKEN}@github.com/melophos/${FOLDER}.git" "publish-$FOLDER:main"
+          # the token goes in an authorisation header held in the environment, so it is never part of a URL,
+          # a command line or the remote saved in the repository's config
+          auth="$(printf 'x-access-token:%s' "$SPLIT_TOKEN" | base64 -w0)"
+          echo "::add-mask::$auth"
+          GIT_CONFIG_COUNT=1 \
+            GIT_CONFIG_KEY_0="http.https://github.com/.extraheader" \
+            GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth" \
+            git push "https://github.com/melophos/${FOLDER}.git" "publish-$FOLDER:main"

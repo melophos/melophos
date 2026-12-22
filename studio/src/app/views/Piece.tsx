@@ -102,7 +102,7 @@ export function Piece({ id }: { id: string }): ReactNode {
         )}
       </section>
       {stored ? <HandEditor key={stored.id} piece={stored} /> : null}
-      {stored ? <ServerPiece piece={stored} /> : null}
+      {stored ? <ServerPiece key={stored.id} piece={stored} /> : null}
       {stored ? (
         <section className="panel" data-kind="danger" aria-labelledby="remove">
           <h2 id="remove">Remove this piece</h2>

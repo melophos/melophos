@@ -1,0 +1,1 @@
+{ "id": "guitar-empty-geometry", "name": "Fretboard with empty geometry", "type": "fretboard", "strings": [40, 45, 50, 55, 59, 64], "frets": 12, "geometry": {}, "leds": { "layout": "grid" } }

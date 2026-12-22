@@ -171,6 +171,30 @@
   margin-block-end: var(--space-3);
 }
 
+/* a checkbox with its words: the whole row is the target, at least 44 px tall */
+.check-label {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-block-size: 2.75rem;
+  margin-block-end: var(--space-3);
+  cursor: pointer;
+}
+
+.check-label input {
+  inline-size: 1.5rem;
+  block-size: 1.5rem;
+  margin: 0;
+}
+
+/* how far a server has got with a file: the bar and the same figure in words */
+.import-progress {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
 .segmented {
   display: flex;
   flex-wrap: wrap;
@@ -1130,7 +1154,10 @@ dialog.confirm::backdrop {
   }
 }
 
-/* while the offline note is on screen the page gains room at its foot, so the last lines can scroll clear of it */
+/* while the offline note is on screen the page gains room at its foot, so the last lines can scroll clear of it. the
+   room is added below the page and not taken from it, so the footer of a short page stays where it was when the note
+   arrives (it moved 7rem and gave a layout shift of 0.024 on an empty Progress page) */
 .shell:has(.banner-toast) {
   padding-block-end: 7rem;
+  min-block-size: calc(100dvh + 7rem);
 }

@@ -304,7 +304,9 @@ void test_link_over_the_wire_delivers_a_session_and_resends_after_a_lost_ack() {
     clock.advance(SessionPublisher::kIdleGapMs + 1);
     pub.tick(clock.now);
     tr.autoPuback = false;  // the broker takes the bytes but never acknowledges
-    link.pump();
+    link.pump();  // connects and sends the status
+    clock.advance(MqttLink::kSendEveryMs);
+    link.pump();  // the notes message, one pace step later
     std::vector<uint8_t> firstSend = tr.toBroker;
     TEST_ASSERT_EQUAL(2, (int)queue.size());
     clock.advance(MqttLink::kAckTimeoutMs);
@@ -315,7 +317,7 @@ void test_link_over_the_wire_delivers_a_session_and_resends_after_a_lost_ack() {
     clock.advance(70000);
     for (int i = 0; i < 10; i++) {
         link.pump();
-        clock.advance(1);
+        clock.advance(MqttLink::kSendEveryMs);
     }
     TEST_ASSERT_EQUAL(0, (int)queue.size());
     TEST_ASSERT_TRUE(link.resends() >= 1);

@@ -54,7 +54,7 @@ including its list of allowed colour pairs. The Studio's contrast, colour vision
 | --- | --- |
 | `npm run typecheck` | A strict `tsc` over the app, then over the scripts and tests |
 | `npm test` | Unit tests: every claim against the repository's code, a proof that each check fails when its property is false (`tests/checks.test.ts`), the figures read from their sources, the one status vocabulary, the privacy page's facts, the origin story, the writing rules, the headers file, the Markdown renderer, the product rules and the shared tokens |
-| `npm run build` | Type check, the export, `scripts/finish-export.ts`, then `scripts/verify-dist.ts`: broken links and fragments, images with no alt text, third party requests, inline script and style, duplicate ids, one h1 a page, the sitemap, the writing rules, the figures each page must state, the status words and the owner placeholders |
+| `npm run build` | Type check, the export, `scripts/finish-export.ts`, then `scripts/verify-dist.ts`: broken links and fragments, images with no alt text, third party requests, inline script and style, duplicate ids, one h1 a page, the sitemap, files cached for good under a name the next build can reuse, the writing rules, the figures each page must state, the status words and the owner placeholders |
 | `npm run build:production` | The same checks. It fails while any owner placeholder is unfilled |
 | `npm run check:licences` | Every package in the npm tree has an allowed licence |
 | `npm run check:a11y` | Playwright and axe on every page: both themes, forced colours, more contrast, five widths, 200 per cent text, targets, text size, no two text boxes overlapping, scripts off, reduced motion, no third party request |

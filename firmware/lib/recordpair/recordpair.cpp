@@ -183,12 +183,36 @@ int AppendLog::newest(uint32_t &epoch, uint32_t &value, size_t &firstFree) const
     return best;
 }
 
-bool AppendLog::damaged() const {
-    for (int which = 0; which < 2; which++) {
-        uint32_t e;
-        if (header(which, e)) {
-            continue;
+bool AppendLog::sectorDamaged(int which, bool have, uint32_t current) const {
+    uint32_t e;
+    if (header(which, e)) {
+        return false;
+    }
+    for (size_t slot = 1; slot < slots(); slot++) {
+        uint32_t v;
+        bool isFree;
+        bool ok = readSlot(which, slot, v, isFree);
+        if (isFree) {
+            break;
         }
+        if (ok && (!have || v > current)) {
+            return true;  // a record behind a bad header that is above what the log reads: its value would go back
+        }
+    }
+    return false;
+}
+
+bool AppendLog::damaged() const {
+    uint32_t epoch = 0, current = 0;
+    size_t free = 0;
+    bool have = newest(epoch, current, free) >= 0;
+    return sectorDamaged(0, have, current) || sectorDamaged(1, have, current);
+}
+
+uint32_t AppendLog::salvage() const {
+    uint32_t best = 0;
+    for (int which = 0; which < 2; which++) {
+        uint32_t last = 0, bad = 0;
         for (size_t slot = 1; slot < slots(); slot++) {
             uint32_t v;
             bool isFree;
@@ -197,11 +221,48 @@ bool AppendLog::damaged() const {
                 break;
             }
             if (ok) {
-                return true;  // records behind a bad header
+                last = v > last ? v : last;
+                bad = 0;
+            } else {
+                bad++;
             }
         }
+        uint32_t value = last + (counter_ ? bad : 0);
+        value = value < last ? 0xFFFFFFFFu : value;  // saturates rather than wrapping
+        best = value > best ? value : best;
     }
-    return false;
+    return best;
+}
+
+bool AppendLog::restart(uint32_t value) {
+    uint32_t epoch = 0, current = 0;
+    size_t free = 0;
+    int newestSector = newest(epoch, current, free);
+    bool have = newestSector >= 0;
+    bool damagedA = sectorDamaged(0, have, current);
+    // last goes the damaged sector or else the one holding the newest value. The other is erased and written first,
+    // so a cut part way leaves the damage (still lost, tried again), the old value or the new one: never a sector
+    // with an older value reading as current
+    int last = damagedA != sectorDamaged(1, have, current) ? (damagedA ? 0 : 1) : (have ? newestSector : 1);
+    int first = 1 - last;
+    uint32_t lastEpoch = 0;
+    uint32_t newEpoch = header(last, lastEpoch) ? lastEpoch + 1 : 1;  // newer than what is left until it goes
+    if (!flash_.erase(sector_[first])) {
+        return false;
+    }
+    if (value != 0) {
+        uint8_t head[8], rec[8];
+        put32(head, newEpoch);
+        put32(head + 4, crc32(head, 4) ^ magic_ ^ kHeaderTag);
+        put32(rec, value);
+        put32(rec + 4, crc32(rec, 4) ^ magic_);
+        uint32_t base = sector_[first] * flash_.sectorSize();
+        if (!flash_.program(base, head, 4) || !flash_.program(base + 4, head + 4, 4) || !flash_.program(base + 8, rec, 4) ||
+            !flash_.program(base + 12, rec + 4, 4)) {
+            return false;
+        }
+    }
+    return flash_.erase(sector_[last]);
 }
 
 bool AppendLog::last(uint32_t &value) {
@@ -251,6 +312,20 @@ bool DurableCounter::raiseTo(uint32_t v) {
     return log_.append(v);
 }
 
+bool DurableCounter::restartForNewDevice() {
+    if (!log_.damaged() && value() < kNewDeviceBootLimit) {
+        return true;  // nothing to recover: its next boot is one a new device may start at
+    }
+    uint32_t from = log_.salvage();
+    if (from >= kNewDeviceBootLimit) {
+        from = 0;  // its next boot would be past what a new device may start at and refused for ever
+    }
+    // judged by what the flash now reads, not by the last write: a worn sector that refuses the final erase
+    // still leaves the new value readable and the old records below it
+    log_.restart(from);
+    return !log_.damaged() && value() == from;
+}
+
 uint32_t DurableCounter::next() {
     uint32_t n = value() + 1;
     if (n == 0) {
@@ -288,7 +363,7 @@ bool bootInRange(uint32_t boot, int64_t last) {
         return true;  // the server did not say: nothing to compare with
     }
     if (last == 0) {
-        return boot >= 1 && boot <= 1000000;  // a new device may start anywhere up to 1 000 000
+        return boot >= 1 && boot <= kNewDeviceBootLimit;  // a new device may start anywhere up to 1 000 000
     }
     return (int64_t)boot > last && (int64_t)boot <= last + 1000;
 }

@@ -1,3 +1,7 @@
-# Monocypher 4.0.2
+# Monocypher 4.0.3
 
-Vendored unchanged from <https://github.com/LoupVaillant/Monocypher> at tag 4.0.2: the core library and the optional Ed25519 and SHA-512 file. It checks the signature on a firmware update and hashes the image. Monocypher is dual licensed, 2-clause BSD or CC0, see [LICENCE.md](LICENCE.md). Nothing in this folder is ours, so a fix goes upstream.
+Vendored unchanged from <https://github.com/LoupVaillant/Monocypher> at tag 4.0.3 (commit `ab2b16dd619ad5f6979a4fbe69cfa324a6fcc35f`, 15 June 2026): the core library, the optional Ed25519 and SHA-512 file and the licence. Each of the five files is byte-identical to the file of the same name at that commit. That is why the first line of each source file says `__git__` where the release tarball on monocypher.org says `4.0.3`. The SHA-256 of each of the five files is in [`SHA256SUMS`](SHA256SUMS), which the firmware job in CI checks with `shasum -a 256 -c SHA256SUMS`: a local edit fails CI, so a new upstream version means regenerating the file.
+
+It checks the signature on a firmware update and hashes the image, in builds that turn updates on. The 4.0.3 timing fix is the `volatile` mask and unrolled loops in the constant-time copy and swap, which stop a compiler from turning them into a branch or a memory access that depends on secret key bits while signing. The hub only verifies signatures over public data, so no secret passes through that code on the hub. The rest of 4.0.3 fixes compiler warnings, mostly with explicit casts (some in code the hub runs). It also wipes buffers in functions the hub never calls. None of it changes a result.
+
+Monocypher is dual licensed, 2-clause BSD or CC0, see [LICENCE.md](LICENCE.md). Only this README and `SHA256SUMS` are ours, so a fix to the code goes upstream.

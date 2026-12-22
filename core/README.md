@@ -76,7 +76,7 @@ The caller can pass what it knows so the engine need not guess it. All of it is 
 
 Every event carries `speed_ppm`, the tempo reached (1 000 000 is the written speed), `position` (the chord group reached), `error_ms` (against the player's own clock) and `jumped_from` (set where the reading arrived by a repeat, a restart or a jump). `FollowScore` adds `late`, `repeats`, `unsure`, `final_speed_ppm`, `mean_speed_ppm`, `hands`, `played_expected` and `played_accuracy`. A note is in time when it lands within a quarter of the gap between the notes around it, at the tempo being played, of where the player's own clock expects it. The window is never less than `window_ms` (150 ms). The tempo is the median of the last three intervals, so it follows an instant change within three intervals of at least 300 ms of score.
 
-Limits: a piece of at most 100 000 notes, at most 216 000 presses in a session, notes from 0 to 127, presses in time order, a `window_ms` of 1 to 10 000 and a `band` of 4 to 256 (see `FollowConfig`). Bad input returns a `FollowError` that says what to change. Naming one hand for practice on a piece without hand labels is refused (`PractiseNeedsHands`), as is a jump that names no press (`BadJump`).
+Limits: a piece of at most 100 000 notes, at most 216 000 presses in a session, notes from 0 to 127, presses in time order, a `window_ms` of 1 to 10 000, a `band` of 4 to 256 and a `pause_ms` of 500 to 60 000 (see `FollowConfig`). Bad input returns a `FollowError` that says what to change. Naming one hand for practice on a piece without hand labels is refused (`PractiseNeedsHands`), as is a jump that names no press (`BadJump`): in a batch a jump comes before the press whose index it gives, so that index must be below the number of presses.
 
 ### Speed
 
@@ -91,7 +91,7 @@ Release build on an Apple M5 (arm64, macOS) with Rust 1.99.1, from `cargo run --
 | Scattered presses over a 100 000 note piece (every press searches for a place) | 261 us | 304 us | 352 us |
 | A whole 100 000 note exact performance in one call | 56 ms in all | | |
 
-The sub-microsecond figure holds for exact playing only. A press that does not fit starts a search for another place, so a messy session averages tens of microseconds a press. The tail is that search: at most 1 028 places a press, which only a very long piece with a few pitches coming back all the time reaches. A test bounds the work of every press (see [docs/scoring.md](../docs/scoring.md#bounds)).
+The sub-microsecond figure holds for exact playing only. A press that does not fit starts a search for another place, so a messy session averages tens of microseconds a press. The tail is that search: at most 1 024 places a press, which only a very long piece with a few pitches coming back all the time reaches. A test bounds the work of every press (see [docs/scoring.md](../docs/scoring.md#bounds)).
 
 ### Fixtures
 
@@ -124,7 +124,7 @@ python3 -m venv .venv
 from melophos_core import Follower, ScoringError, follow, score
 ```
 
-A note is a pair `(time_ms, midi_note)`: the time is a whole number from 0 to 4 294 967 295 and the note from 0 to 127. A list of notes can be any sequence or other iterable of such pairs, each pair a tuple, a list or another two-item sequence. `expected` is the piece and `played` the presses in time order. `hands` is optional: one of `"left"`, `"right"` or `None` for each expected note (the server has these in `song_notes.hand`).
+A note is a pair `(time_ms, midi_note)`: the time is a whole number from 0 to 4 294 967 295 and the note from 0 to 127. A list of notes is a list, a tuple or another sequence of such pairs. A one-shot iterable that keeps their order, such as a generator, works too. A set, a frozenset, a mapping such as a dict, a str, bytes or a bytearray is refused as a list before anything is read from it: a set yields its items in an order set by hashing, a mapping yields only its keys and a str or bytes would be read a character or a byte at a time. Each pair is a tuple, a list or another sequence of two items. A set, a dict, a str, bytes or a memoryview is refused as a pair for the same reasons. A NumPy array is not a sequence here: pass `array.tolist()`. `expected` is the piece and `played` the presses in time order. `hands` is optional: a list, a tuple or another sequence with one of `"left"`, `"right"` or `None` for each expected note (the server has these in `song_notes.hand`). A str, bytes, a set, a dict or an iterator is refused as `hands`. `None` or an empty sequence means no labels, as in the Rust crate and the WebAssembly build.
 
 | Call | Returns |
 | --- | --- |
@@ -132,7 +132,7 @@ A note is a pair `(time_ms, midi_note)`: the time is a whole number from 0 to 4 
 | `follow(expected, played, *, hands=None, start_ms=None, practise=None, jumps=None, window_ms=150, band=16, pause_ms=2500, chord_ms=50, relocate_after=3)` | `FollowResult`: `events` (one `FollowEvent` per press, every change of reading already applied) and `score` (a `FollowScore`) |
 | `Follower(expected, *, hands=None, start_ms=None, practise=None, window_ms=150, band=16, pause_ms=2500, chord_ms=50, relocate_after=3)` | A live session. `push(t_ms, note)` returns a `PushResult` (`event`, `revised` and `settled`). `jump_to(to_ms)` says the learner goes on from that written time. `finish()` returns a `FollowScore`. `speed_ppm` and `position` are read-only |
 
-`start_ms` is the written time the learner starts from, `practise` is `"left"`, `"right"` or `"both"` and `jumps` is a list of `(press_index, to_ms)` pairs: before the press with that index the learner asked to go on from `to_ms`. Each is optional and means "not known" when left out.
+`start_ms` is the written time the learner starts from, `practise` is `"left"`, `"right"` or `"both"` and `jumps` is a list of `(press_index, to_ms)` pairs: before the press with that index the learner asked to go on from `to_ms`. Each is optional and means "not known" when left out. The list of jumps and each of its pairs take the same shapes as a list of notes and a note's pair.
 
 `MAX_EXPECTED` (100 000) and `MAX_PLAYED` (216 000) are the limits.
 
@@ -153,7 +153,7 @@ What the server should store for a session: `result.score.accuracy`, `result.sco
 ### Errors
 
 - `ScoringError` (a subclass of `ValueError`) is raised when the engine refuses its input. The message names what to change. Causes: a time or note out of range however large (the message names the list and the index, for example `played[3] note must be a whole number from 0 to 127`), a setting out of range, a piece over 100 000 notes, more than 216 000 presses, hand labels of the wrong length and presses out of time order.
-- `TypeError` is raised when an argument is not a sequence of integer pairs: a string, a pair of three items, a float or a bool where an int belongs. The message names the field.
+- `TypeError` is raised when an argument has the wrong shape: a set, a mapping, a string or bytes where a list belongs, a pair that is a set, a dict or bytes, a pair of three items, hand labels that are not a sequence, a float or a bool where an int belongs. The message names the field.
 - A refused `push` changes nothing, so the session can carry on with the next press.
 
 The same module has a type stub (`__init__.pyi`) and a `py.typed` marker, so `mypy` checks calls to it.

@@ -19,6 +19,8 @@ PER_ADDRESS_PENDING = 5  # waiting codes one network may hold
 RESERVED_FOR_KNOWN = 100
 PAIRING_LOCK = 727_002
 MAX_DEVICES_PER_ACCOUNT = 20
+# what the owner sees of a device, with the hub's last status report (see ingest.py)
+DEVICE_COLUMNS = "id, name, firmware, hardware_rev, last_seen_at, paired_at, profile_id, active_inputs, dropped_events, status_at"
 
 
 @dataclass(frozen=True)
@@ -214,16 +216,14 @@ class AccountStore:
     def list_devices(self, owner_id: UUID) -> list[dict[str, object]]:
         with self._pool.connection() as conn:
             return conn.execute(
-                "SELECT id, name, firmware, hardware_rev, last_seen_at, paired_at FROM devices"
-                " WHERE owner_id = %s ORDER BY created_at, id",
+                f"SELECT {DEVICE_COLUMNS} FROM devices WHERE owner_id = %s ORDER BY created_at, id",
                 (owner_id,),
             ).fetchall()
 
     def get_device(self, owner_id: UUID, device_id: str) -> dict[str, object] | None:
         with self._pool.connection() as conn:
             return conn.execute(
-                "SELECT id, name, firmware, hardware_rev, last_seen_at, paired_at FROM devices"
-                " WHERE owner_id = %s AND id = %s",
+                f"SELECT {DEVICE_COLUMNS} FROM devices WHERE owner_id = %s AND id = %s",
                 (owner_id, device_id),
             ).fetchone()
 
@@ -267,7 +267,10 @@ class AccountStore:
         if row is None:
             return None, None
         name, _, domain = str(row["email"]).partition("@")
-        hidden = f"{name[:1]}***@{domain}"
+        # the hub reads a string of at most 79 bytes with no JSON escapes (firmware/lib/pairing), so a character
+        # outside plain ASCII or one JSON escapes becomes "?" and a long domain is cut
+        shown = f"{name[:1]}***@{domain}"
+        hidden = "".join(c if " " <= c <= "~" and c not in '"\\' else "?" for c in shown)[:79]
         return hidden, row["paired_at"] + timedelta(minutes=UNDO_MINUTES)
 
     def undo_claim(self, device_id: str) -> bool:
@@ -314,8 +317,8 @@ class AccountStore:
             return conn.execute("DELETE FROM users WHERE id = %s", (user_id,)).rowcount == 1
 
     def purge_expired(self) -> dict[str, int]:
-        """Hourly tidy: sign-ins a week past expiry or a month past revocation and finished webhook deliveries older
-        than 30 days. Nothing live is touched."""
+        """Hourly tidy: sign-ins a week past expiry or a month past revocation, addresses unseen for 90 days and
+        finished webhook deliveries older than 30 days. Nothing live is touched."""
         with self._pool.connection() as conn:
             sessions = conn.execute(
                 "DELETE FROM auth_sessions WHERE expires_at < now() - interval '7 days'"

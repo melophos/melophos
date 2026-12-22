@@ -10,7 +10,7 @@ from app.config import Settings
 from app.main import create_app
 from app.security import PasswordService
 
-from .helpers import PASSWORD, sign_up
+from .helpers import PASSWORD, PROXY_PEER, sign_up
 
 
 def signin(client, email, password, ip=None):
@@ -246,7 +246,9 @@ def test_closed_sign_ups(settings):
 @pytest.fixture()
 def proxied(settings):
     # one proxy in front, so X-Forwarded-For gives each test caller an address of its own
-    with TestClient(create_app(Settings(**{**settings.__dict__, "trusted_proxy_hops": 1}))) as c:
+    with TestClient(
+        create_app(Settings(**{**settings.__dict__, "trusted_proxy_hops": 1})), client=PROXY_PEER
+    ) as c:
         yield c
 
 
@@ -308,3 +310,69 @@ def test_sign_up_is_rate_limited_per_address(proxied):
     ]
     assert results[:10] == [202] * 10
     assert results[10:] == [429, 429]
+
+
+# control characters, line and paragraph breaks, direction overrides and isolates, invisible format characters (a
+# zero width space, a word joiner, a byte order mark, a soft hyphen, a tag character and the three direction marks)
+# and names with nothing visible in them (spaces only, a combining mark only)
+REFUSED_NAMES = [
+    "bad\x00name",
+    "two\nlines",
+    "tab\there",
+    "\u202egnp.exe",
+    "del\x7f",
+    "c1\x9bx",
+    "line\u2028sep",
+    "para\u2029sep",
+    "\u2066iso\u2069",
+    "\u200b",
+    "a\u200bb",
+    "\u2060",
+    "\ufeff",
+    "\u00ad",
+    "tag\U000e0041",
+    "\u200eltr",
+    "\u200frtl",
+    "\u061calm",
+    "\u0301",
+    "   ",
+]
+# a joined emoji sequence (zero width joiner) and a Persian word that needs the zero width non-joiner
+JOINED_NAMES = ["\U0001f469\u200d\U0001f4bb", "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645"]
+
+
+@pytest.mark.parametrize("name", REFUSED_NAMES)
+def test_a_display_name_with_control_characters_is_refused(client, name):
+    response = post_signup(client, "ctl@example.test", name=name)
+    assert response.status_code == 422, name
+    assert signin(client, "ctl@example.test", PASSWORD).status_code == 401  # nothing was created
+
+
+@pytest.mark.parametrize("name", JOINED_NAMES)
+def test_a_display_name_that_needs_a_joiner_is_kept_as_typed(client, name):
+    assert post_signup(client, "joined@example.test", name=name).status_code == 202
+    assert signin(client, "joined@example.test", PASSWORD).json()["user"]["display_name"] == name
+
+
+def test_a_display_name_with_a_lone_surrogate_is_refused_not_a_server_error(client):
+    # only raw JSON can carry one: the escape decodes to a character no database text can hold
+    body = (
+        b'{"email": "half@example.test", "password": "%s", "display_name": "a\\ud800b"}' % PASSWORD.encode()
+    )
+    response = client.post("/api/v1/auth/signup", content=body, headers={"Content-Type": "application/json"})
+    assert response.status_code == 422
+    # the refusal echoes the name, escaped, since UTF-8 cannot carry the surrogate
+    [error] = response.json()["detail"]
+    assert (error["loc"], error["input"]) == (["body", "display_name"], "a\ud800b")
+    assert b"\\ud800" in response.content
+    assert signin(client, "half@example.test", PASSWORD).status_code == 401
+
+
+def test_a_display_name_is_trimmed_before_its_length_is_checked(client):
+    padded = "  " + "n" * 80 + "  "
+    assert post_signup(client, "long@example.test", name=padded).status_code == 202
+    body = signin(client, "long@example.test", PASSWORD).json()
+    assert body["user"]["display_name"] == "n" * 80
+    assert post_signup(client, "longer@example.test", name="n" * 81).status_code == 422
+    # a name in another script or with joined emoji is a name, not a control character
+    assert post_signup(client, "zoe@example.test", name="Zoë 👨‍👩‍👧 小林").status_code == 202

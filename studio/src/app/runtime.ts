@@ -98,6 +98,19 @@ export async function savePiece(piece: StoredPiece): Promise<void> {
   await refresh();
 }
 
+// writes only these fields into the piece as it is stored now, for an answer that lands after the player changed it
+export async function updatePiece(id: string, change: Partial<StoredPiece>): Promise<void> {
+  await (await openStore()).updatePiece(id, change);
+  await refresh();
+}
+
+// the hand editor's save. it writes the corrections alone: the editor's copy of the piece can be older than the stored
+// one, for example between an upload writing its server id and the library refreshing. writing that whole copy back
+// would undo the upload
+export function saveCorrections(piece: StoredPiece, corrections: StoredPiece["corrections"]): Promise<void> {
+  return updatePiece(piece.id, { corrections });
+}
+
 export async function removePiece(id: string): Promise<void> {
   await (await openStore()).deletePiece(id);
   await refresh();

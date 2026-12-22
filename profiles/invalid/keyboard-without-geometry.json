@@ -1,0 +1,1 @@
+{"id": "no-geometry", "name": "Keyboard without geometry", "type": "keyboard", "notes": {"lowest": 21, "highest": 108}, "leds": {"layout": "per-key"}}

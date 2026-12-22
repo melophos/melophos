@@ -192,12 +192,13 @@ ENDPOINT_COLUMNS = (
 
 
 def enqueue_hook(conn: psycopg.Connection[Row], session: PracticeSessionOut, owner_id: UUID) -> None:
-    """Finish hook: queue one delivery per enabled endpoint of the owner and one for the operator endpoint."""
+    """Finish hook: queue one delivery per enabled endpoint of the owner and one for the operator endpoint, once for
+    each way a session ends, so a session closed in the quiet and then by its own message is posted twice."""
     conn.execute(
-        "INSERT INTO webhook_deliveries (endpoint_id, session_id, payload)"
-        " SELECT id, %s, %s FROM webhook_endpoints WHERE enabled AND (owner_id = %s OR owner_id IS NULL)"
-        " ON CONFLICT (endpoint_id, session_id) DO NOTHING",
-        (session.id, json.dumps(payload_for(session)), owner_id),
+        "INSERT INTO webhook_deliveries (endpoint_id, session_id, end_reason, payload)"
+        " SELECT id, %s, %s, %s FROM webhook_endpoints WHERE enabled AND (owner_id = %s OR owner_id IS NULL)"
+        " ON CONFLICT (endpoint_id, session_id, end_reason) DO NOTHING",
+        (session.id, session.end_reason, json.dumps(payload_for(session)), owner_id),
     )
 
 

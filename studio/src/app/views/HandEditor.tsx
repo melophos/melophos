@@ -7,11 +7,14 @@ import { explanationFor, guessOf } from "../../imports";
 import { noteLabel } from "../../notes";
 import type { Hand } from "../../songs";
 import type { StoredPiece } from "../store";
-import { savePiece } from "../runtime";
+import { saveCorrections } from "../runtime";
 import { useSettings } from "../settings";
 import { Icon } from "../ui";
 
 const WINDOW_BARS = 4;
+
+// only the corrections are written, onto the piece as it is stored at that moment. the piece this view was given can be
+// older than the stored one (an upload may have just added where it was sent), so it is never written back whole
 
 export function HandEditor({ piece }: { piece: StoredPiece }): ReactNode {
   const settings = useSettings();
@@ -40,7 +43,7 @@ export function HandEditor({ piece }: { piece: StoredPiece }): ReactNode {
 
   const commit = async (next: StoredPiece["corrections"]): Promise<void> => {
     history.current.apply(next);
-    await savePiece({ ...piece, corrections: history.current.value });
+    await saveCorrections(piece, history.current.value);
     force((n) => n + 1);
   };
   const set = (idx: number, hand: Hand): Promise<void> => commit(withChange(guess, piece.corrections, [{ idx, hand }]));

@@ -27,9 +27,17 @@ class BufferSink : public ChunkSink {
 void MqttLink::failed() {
     failures_++;
     client_.disconnect();
-    inflight_ = 0;
+    dropInFlight();
+    backingOff_ = true;
     nextAttemptMs_ = clock_.nowMs() + backoffMs_;
     backoffMs_ = backoffMs_ * 2 > kBackoffMaxMs ? kBackoffMaxMs : backoffMs_ * 2;
+}
+
+void MqttLink::dropInFlight() {
+    if (inflight_ != 0) {
+        queue_.settleInFlight(false);  // no PUBACK: if the queue dropped it meanwhile, that is a loss
+    }
+    inflight_ = 0;
 }
 
 bool MqttLink::sendStatus() {
@@ -110,22 +118,26 @@ bool MqttLink::sendFront() {
     BufferSink out(payload_, sizeof payload_);
     StoredEvent events[kBatchMax];
     const uint32_t entryId = e.id;
-    if (!queue_.frontWithEvents(e, events, kBatchMax) || e.id != entryId || e.seq == 0) {
+    // copied and marked in flight under one lock: a drop of it from here on waits for its fate (settleInFlight)
+    if (!queue_.frontForSend(entryId, e, events, kBatchMax)) {
         return true;  // the queue changed under us: nothing is sent or removed, the next pass looks again
     }
-    if (!encodeEntry(e, events, 0, 0, out)) {
-        if (queue_.popFrontIf(e.id)) {  // cannot be encoded or is too large: it must not block the rest
+    if (e.seq == 0 || !encodeEntry(e, events, 0, 0, out)) {
+        if (e.seq != 0 && queue_.popFrontIf(e.id)) {  // cannot be encoded or is too large: it must not block the rest
             refused_++;
         }
+        queue_.settleInFlight(false);  // not sent: a drop of it meanwhile is a loss
         return true;
     }
     int id = client_.publish(topic, payload_, out.length, true);
     if (id <= 0) {
+        queue_.settleInFlight(false);
         return false;
     }
     inflight_ = id;
     inflightId_ = e.id;
     inflightSinceMs_ = clock_.nowMs();
+    paced(inflightSinceMs_);
     return true;
 }
 
@@ -136,11 +148,11 @@ void MqttLink::pump() {
     }
     queue_.resolveTimes(wall_.datingSeconds(), now);
     if (!client_.connected()) {
-        if ((int32_t)(now - nextAttemptMs_) < 0) {
+        if (backingOff_ && (int32_t)(now - nextAttemptMs_) < 0) {
             return;
         }
         attempts_++;
-        inflight_ = 0;
+        dropInFlight();
         if (!client_.connect()) {
             int why = client_.refusal();
             loginRefusals_ = (why == 4 || why == 5) ? loginRefusals_ + 1 : 0;
@@ -155,14 +167,13 @@ void MqttLink::pump() {
         if (commit_ != nullptr && !committed_) {
             // the boot number is stored before the first message of this run goes out, so a crash cannot reuse it
             if (!commit_->commit(boot_)) {
-                client_.disconnect();
-                failures_++;
-                nextAttemptMs_ = clock_.nowMs() + backoffMs_;
+                failed();  // the back-off grows as for any other failure, so a flash that refuses is not asked every second
                 return;
             }
             committed_ = true;
         }
         backoffMs_ = kBackoffStartMs;
+        backingOff_ = false;  // a drop from now on reconnects at once, however long the link stays up
         everConnected_ = true;
         statusDue_ = true;  // status goes out on every connect
     }
@@ -176,8 +187,7 @@ void MqttLink::pump() {
         // the queue may have dropped the oldest message meanwhile: only pop the one that was acknowledged
         if (inflight_ != 0 && acked == inflight_) {
             queue_.popFrontIf(inflightId_);  // only now and only that message: the broker has it
-        }
-        if (acked == inflight_) {
+            queue_.settleInFlight(true);     // so a drop of it meanwhile was no loss
             inflight_ = 0;
         }
     }
@@ -185,15 +195,17 @@ void MqttLink::pump() {
         failed();  // no PUBACK: reconnect and send the same message again
         return;
     }
-    if (statusDue_ || (uint32_t)(now - lastStatusMs_) >= kStatusEveryMs) {
+    // every publish waits its turn in the pace, the status as much as the queue (see kSendEveryMs)
+    if ((statusDue_ || (uint32_t)(now - lastStatusMs_) >= kStatusEveryMs) && paceOpen(clock_.nowMs())) {
         if (!sendStatus()) {
             failed();
             return;
         }
         statusDue_ = false;
         lastStatusMs_ = now;
+        paced(clock_.nowMs());
     }
-    if (inflight_ == 0 && !sendFront()) {
+    if (inflight_ == 0 && paceOpen(clock_.nowMs()) && !sendFront()) {
         failed();
     }
 }

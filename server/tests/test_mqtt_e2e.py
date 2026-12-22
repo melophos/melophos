@@ -247,3 +247,34 @@ def test_removing_a_device_removes_its_broker_login(running):
     gone_client, ok_after = connect(hub.device_id, broker_password(hub.secret))
     stop(gone_client)
     assert ok_after is False
+
+
+def test_the_largest_session_body_the_protocol_allows_passes_through_the_real_broker(running):
+    from datetime import UTC, datetime, timedelta
+
+    from app.mqtt import MAX_BYTES, MAX_EVENTS_IN_SESSION_MESSAGE
+
+    client, owner, hub = running
+    started = (datetime.now(UTC) - timedelta(hours=1)).isoformat()
+    events = [
+        {
+            "t_ms": i * 10,
+            "note": 60 + i % 12,
+            "velocity": 0 if i % 2 else 90,
+            "channel": 0,
+            "source": "usb_midi",
+        }
+        for i in range(MAX_EVENTS_IN_SESSION_MESSAGE)
+    ]
+    body = {"boot": 1, "seq": 1, "session_ref": "biggest", "started_at": started, "profile_id": "piano-88"}
+    raw = json.dumps({**body, "events": events}).encode()
+    # JSON allows any amount of white space, so the body is padded to exactly the documented largest size
+    assert len(raw) < MAX_BYTES["session"]
+    raw = raw[:-1] + b" " * (MAX_BYTES["session"] - len(raw)) + b"}"
+    assert len(raw) == MAX_BYTES["session"]
+    before = outcome("stored")
+    with HubLink(BROKER_HOST, BROKER_PORT, hub.device_id, hub.secret) as link:
+        assert link.publish(f"melophos/{hub.device_id}/session", raw)
+    wait_for(lambda: outcome("stored") >= before + 1)
+    items = wait_for(lambda: client.get("/api/v1/sessions", headers=owner.headers).json()["items"])
+    assert items[0]["summary"]["notes_played"] == MAX_EVENTS_IN_SESSION_MESSAGE // 2

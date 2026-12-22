@@ -33,7 +33,10 @@ class NetPlatform {
 //   paired                 learn claimed_by and last_boot once, then (and only then) connect to the broker
 //   broker refuses twice   the hub was removed or un-claimed: forget the identity and pair again
 // A boot counter that was lost or that is out of the server's range, stops publication and says
-// why, with the recovery steps, once a minute.
+// why, with the recovery steps, once a minute (on the serial console only: no light shows it).
+// When the server remembers nothing of the hub (no identity yet or a rotated secret: last_boot null)
+// a damaged counter or one past the new device limit starts again as for a new device. Each try
+// erases a sector, so it is tried at most once a minute and no identity is asked for until it works.
 class NetworkController : public BootCommit {
    public:
     NetworkController(Clock &clock, IdentityStore &identity, PairingFsm &pairing, NetPlatform &platform, DurableCounter &counter)
@@ -55,8 +58,8 @@ class NetworkController : public BootCommit {
     uint32_t bootNumber() const { return boot_; }
     bool configured() const { return ready_; }
     bool linkUp() const { return link_ != nullptr; }
-    // BootCommit: stores the boot when the broker first accepts the hub
-    bool commit(uint32_t boot) override { return commitBoot(counter_, boot); }
+    // BootCommit: stores the boot when the broker first accepts the hub. A refusal is said once a minute
+    bool commit(uint32_t boot) override;
 
    private:
     Clock &clock_;
@@ -81,10 +84,17 @@ class NetworkController : public BootCommit {
     uint32_t lastWarnMs_ = 0;
     bool codeShown_ = false;
     bool warned_ = false;
+    bool restartTried_ = false;
+    uint32_t lastRestartMs_ = 0;
+    bool commitRefused_ = false;
 
     void showCode();
     void closeLink();
     void warn(const char *text);
+    // a damaged counter or one whose next boot a new device may not start at
+    bool needsNewStart() const { return bootLost_ || boot_ > kNewDeviceBootLimit; }
+    // starts the counter again as for a new device, at most once a minute. True when it is usable now
+    bool restartCounter();
 };
 
 }  // namespace melophos

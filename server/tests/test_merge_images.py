@@ -6,6 +6,7 @@ exactly what this run's platform builds contain and a tag that moved in the gap 
 import json
 import os
 import shutil
+import socket
 import subprocess
 import time
 from pathlib import Path
@@ -19,9 +20,21 @@ pytestmark = [
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / ".github" / "scripts" / "merge-images.sh"
-REGISTRY = "127.0.0.1:26510"
+
+
+def _free_port() -> int:
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return int(probe.getsockname()[1])
+
+
+# the registry, its port and the builder belong to this run alone, so two runs on one machine never remove or reuse
+# each other's. The names still start with melophos-r, so a leftover is easy to find
+RUN = str(os.getpid())
+REGISTRY_NAME = f"melophos-rtest-registry-{RUN}"
+REGISTRY = f"127.0.0.1:{_free_port()}"
 IMAGE = f"{REGISTRY}/melophos/melophos-test"
-BUILDER = "melophos-rtest-bx"
+BUILDER = f"melophos-rtest-bx-{RUN}"
 REAL_DOCKER = shutil.which("docker") or "docker"
 
 
@@ -32,25 +45,21 @@ def run(*args, cwd=None, env=None):
 @pytest.fixture(scope="module")
 def images(tmp_path_factory):
     base = tmp_path_factory.mktemp("merge")
-    run("docker", "rm", "-f", "melophos-rtest-registry")
-    up = run(
-        "docker", "run", "-d", "--name", "melophos-rtest-registry", "-p", "127.0.0.1:26510:5000", "registry:2"
-    )
-    assert up.returncode == 0, up.stderr
-    run("docker", "buildx", "rm", "-f", BUILDER)
-    made = run(
-        "docker",
-        "buildx",
-        "create",
-        "--name",
-        BUILDER,
-        "--driver",
-        "docker-container",
-        "--driver-opt",
-        "network=host",
-    )
-    assert made.returncode == 0, made.stderr
     try:
+        up = run("docker", "run", "-d", "--name", REGISTRY_NAME, "-p", f"{REGISTRY}:5000", "registry:2")
+        assert up.returncode == 0, up.stderr
+        made = run(
+            "docker",
+            "buildx",
+            "create",
+            "--name",
+            BUILDER,
+            "--driver",
+            "docker-container",
+            "--driver-opt",
+            "network=host",
+        )
+        assert made.returncode == 0, made.stderr
         for _ in range(30):
             try:
                 import urllib.request
@@ -78,7 +87,7 @@ def images(tmp_path_factory):
             digests[name] = json.loads(meta.read_text())["containerimage.digest"].removeprefix("sha256:")
         yield digests
     finally:
-        run("docker", "rm", "-f", "melophos-rtest-registry")
+        run("docker", "rm", "-f", REGISTRY_NAME)
         run("docker", "buildx", "rm", "-f", BUILDER)
 
 

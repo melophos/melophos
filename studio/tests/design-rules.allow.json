@@ -1,3 +1,6 @@
 [
-  { "file": "index.html", "rule": "colour-literal", "reason": "The theme-color meta tags need a literal colour. tests/pwa.test.ts fails when they differ from the canvas tokens" }
+  { "file": "index.html", "rule": "colour-literal", "reason": "The theme-color meta tags need a literal colour. tests/pwa.test.ts fails when they differ from the canvas tokens" },
+  { "file": "src/app/views/Devices.tsx", "rule": "timer-places-note", "excerpt": "settle.current = window.setTimeout(", "reason": "The timer waits for the playing to pause for 500 ms before the last key is read out to a screen reader. It places an announcement, never a note. tests/e2e/app.e2e.ts checks it with a fake clock" },
+  { "file": "src/app/views/Room.tsx", "rule": "timer-places-note", "excerpt": "sayTimer.current = window.setTimeout(", "reason": "The timer holds back the line naming what the other person played to once a second, so a screen reader is not flooded. It places an announcement, never a note" },
+  { "file": "src/rooms.ts", "rule": "timer-places-note", "reason": "The interval sends a timing ping once a second to measure the round trip. No note is placed in time by it: a note is sent the moment a key moves" }
 ]

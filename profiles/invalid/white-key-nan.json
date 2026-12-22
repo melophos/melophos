@@ -1,0 +1,1 @@
+{ "id": "not-a-number", "name": "White key width NaN", "type": "keyboard", "notes": { "lowest": 21, "highest": 108 }, "geometry": { "white_key_mm": NaN }, "leds": { "layout": "per-key" } }

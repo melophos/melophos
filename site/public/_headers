@@ -8,7 +8,8 @@
   X-Content-Type-Options: nosniff
   Cross-Origin-Opener-Policy: same-origin
 
-/_astro/*
+# next build names every file under /_next/static/ by its content or by the build, so a new build never reuses a name
+/_next/static/*
   Cache-Control: public, max-age=31536000, immutable
 
 /theme-init.js

@@ -48,7 +48,7 @@ jobs:
   relay:
     # a fork does not spend its own minutes on a job that can do nothing
     if: github.repository == 'melophos/melophos'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 3
     environment: community
 

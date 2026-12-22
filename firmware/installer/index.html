@@ -2,32 +2,19 @@
 <html lang="en-GB">
 <head>
 <meta charset="utf-8">
+<!-- scripts, styles, the manifest and the images all come from this origin. No inline script runs. The hashes allow three
+     inline styles of ESP Web Tools and no others (vendor/esp-web-tools-10.5.2/README.md). The page test in e2e/ holds the same policy -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'sha256-jLz4m+bQtRRNYT1KB+4CQl0MJ8YH9uvYCYIZTXRQYXM='; style-src-attr 'unsafe-hashes' 'sha256-w68cv7ZL7DW/1c2v0g4i6aPlMi0iRw663JuMxEmNmU4=' 'sha256-2PZQPqAcY6IE7H879XiZ2Hm3cBUNVB41T1m3kjNvN6E='; connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Install MELOPHOS hub firmware</title>
-<style>
-  :root { --bg: #ffffff; --text: #111111; --muted: #3b3b3b; --accent: #0b3d91; --on-accent: #ffffff; --line: #111111; }
-  @media (prefers-color-scheme: dark) {
-    :root { --bg: #0e0e12; --text: #f2f2f5; --muted: #c8c8d0; --accent: #9ec5ff; --on-accent: #0e0e12; --line: #f2f2f5; }
-  }
-  body { margin: 0; background: var(--bg); color: var(--text); font: 1.125rem/1.6 system-ui, sans-serif; }
-  main { max-width: 40rem; margin: 0 auto; padding: 2rem 1rem 4rem; }
-  h1 { font-size: 1.75rem; line-height: 1.2; }
-  p, li { max-width: 60ch; }
-  .muted { color: var(--muted); }
-  ol { padding-left: 1.5rem; }
-  /* the install button is slotted in below: a 44 px target with a border that does not rely on colour */
-  button.install { min-height: 2.75rem; min-width: 2.75rem; padding: 0.5rem 1.5rem; font: inherit; font-weight: 600;
-    background: var(--accent); color: var(--on-accent); border: 2px solid var(--line); border-radius: 0.5rem; cursor: pointer; }
-  button.install:focus-visible { outline: 3px solid var(--text); outline-offset: 3px; }
-  .box { border: 2px solid var(--line); border-radius: 0.5rem; padding: 1rem; margin: 1.5rem 0; }
-</style>
-<!-- pinned to an exact version. Pages that flash firmware should not follow "latest" -->
-<script type="module" src="https://unpkg.com/esp-web-tools@10.4.0/dist/web/install-button.js?module"></script>
+<link rel="stylesheet" href="style.css">
+<!-- a pinned copy served with the page, see vendor/esp-web-tools-10.5.2/README.md. A page that flashes firmware must not run code from another origin -->
+<script type="module" src="vendor/esp-web-tools-10.5.2/install-button.js"></script>
 </head>
 <body>
 <main>
   <h1>Install MELOPHOS hub firmware</h1>
-  <p>This page puts the hub firmware on an ESP32-S3 or ESP32 board over USB. It works in Chrome or Edge on a computer. Safari and Firefox cannot do it and neither can a phone.</p>
+  <p>This page puts the hub firmware on an ESP32-S3 or ESP32 board over USB. Use Chrome or Edge on a computer. ESP Web Tools, the library behind the Install button, also lists Firefox 151 or later on a computer and Chrome on Android. We have not tried either. Safari cannot do it on any device.</p>
 
   <div class="box">
     <p><strong>Before you start</strong></p>
@@ -42,10 +29,12 @@
         <span slot="unsupported">This browser cannot install firmware. Open this page in Chrome or Edge on a computer.</span>
         <span slot="not-allowed">This page must be opened over https to install firmware.</span>
       </esp-web-install-button>
+      <span class="not-loaded">The installer did not load. Reload the page. It needs JavaScript turned on and the vendor folder served beside this page.</span>
     </p>
   </div>
 
   <p class="muted">The installer erases the board's flash when you tick the erase option, which removes saved profiles. Leave it unticked to keep them. Later updates over Wi-Fi never erase profiles.</p>
+  <p class="muted">The SHA-256 of every image this page installs is in <a href="SHA256SUMS">SHA256SUMS</a>, next to the manifest.</p>
   <p class="muted">Nothing here has been tried on a hub board yet.</p>
 </main>
 </body>

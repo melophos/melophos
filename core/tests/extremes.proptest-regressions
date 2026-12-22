@@ -1,0 +1,10 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 93cd07dc993d7467ef2e81c77778875da960bc31b50003036c84636220aa3e98 # shrinks to short = 1, hold = 568387678, long = 1622725544, late = 0, pick = 0
+cc 1e04f0dfd6e7cba1223d965480d483193c1046d499ecd29e77e3439b958cec0d # shrinks to written = [1, 1045700737], played = [1000000000, 1045690737], pick = 17
+cc 01efd96107dcb48872ec6da870ddbea0cd3412a92dcbf8028225eb89f9e3fef6 # shrinks to e = [198351935], p = [198341466], keys = [40], window = 10469
+cc 788a7d4c106e0bd51543198df0eac80ebfd14fbc909c9926e16af79b7a754964 # shrinks to e = [], p = [0], to = 0, at = 0

@@ -5,13 +5,13 @@ The whole server stack runs with Docker Compose on any machine with Docker: a ho
 ## Requirements
 
 - Docker Engine 24 or later with the Compose plugin
-- 2 GB of RAM for the core stack, 4 GB with audio transcription
+- 2 GB of RAM for the stack. Audio transcription is planned and not built, so its needs are not known yet
 - A reverse proxy with TLS in front of the API (Caddy or Traefik) and port 8883 (MQTT over TLS) reachable from the hubs. The API on port 8000 and the broker's plain port 1883 are published on this machine only
 
 ## Install
 
 > [!NOTE]
-> The images, the signing and the install script are built and tested but nothing has been published yet. The release workflow cannot run until the repository is pushed, so until the first version tag exists use "Building the images yourself" below.
+> The release workflow ran for the v0.1.0 tag on 25 and 27 November 2026. Its server and broker images for amd64 and arm64 can be pulled from the GitHub container registry without signing in. The v0.1.0 release is still a draft, so its install files are not published. Until a release is published use "Building the images yourself" below.
 
 There are two layouts and this guide names both. **Installed from a release** puts everything in one folder (`~/melophos` unless you choose another) and you run `docker compose --env-file .env ...` inside it. **Built from a checkout** uses `server/deploy/` in the repository and `make up`, `make down` and `server/deploy/build-local.sh`.
 
@@ -66,14 +66,16 @@ make up
 
 `generate-env.sh` writes `server/deploy/.env` with random secrets and refuses to overwrite one or to write through a link. The server will not start with any value from `.env.example`, a short secret or a guessable one. `make up` runs `server/deploy/build-local.sh`, which builds the scoring engine and both images on this machine for its own architecture and starts the stack. The compose file in the repository is a template: until a release fills in the image digests, `docker compose config` stops with "no image digest yet" and the way to build locally. Any other Compose command goes through the same script, for example `server/deploy/build-local.sh logs -f server`.
 
+Every service runs with `no-new-privileges`, with every Linux capability dropped and with a read-only root file system. What a service writes goes to its volume or to a small in-memory folder (`/tmp`, the broker's listener file). The database alone gets five capabilities back, because its start script sets the owner of its data folder and then switches to the `postgres` user. A restore streams the dump into the database service for that reason, since `docker cp` refuses a read-only container.
+
 The images install their Python packages from hashed lock files (`server/requirements*.lock`, made by `server/lock-requirements.sh`) with `--require-hashes`, so nothing is resolved on build day. What is not pinned: the Debian packages that the pinned Python packages depend on inside the build stage (only the base image's digest holds them). The Python and `pip` of the base images (held by their digests). The build stops loudly when Debian replaces a pinned package. The pin is then moved by hand.
 
 | Service | Address |
 | --- | --- |
-| API and its documentation | `http://127.0.0.1:8000/docs` on the machine itself and through your reverse proxy for everyone else |
+| API | `http://127.0.0.1:8000` on the machine itself and through your reverse proxy for everyone else. Its pages at `/docs` and `/openapi.json` are off unless `.env` sets `API_DOCS=true` |
 | MQTT broker for hubs | `<host>:8883` with TLS (see below). Plain `127.0.0.1:1883` is for the server and development |
 
-To add Prometheus and Grafana pass `--profile monitoring up -d` to the same script. In an install folder pass it to `docker compose` instead. The monitoring files have not been tested yet. The installer writes `monitoring/metrics_token` from `METRICS_TOKEN` readable by every user of the machine, because Prometheus runs as an unprivileged user inside its container. The token only opens the metrics page.
+To add Prometheus and Grafana pass `--profile monitoring up -d` to the same script. In an install folder pass it to `docker compose` instead. The profile was started once on a stack built from a checkout (arm64, 21 December 2026): Prometheus scraped the server (`up` was 1), Grafana answered its health check and signed the administrator in. Its first start took about eight minutes on a heavily loaded machine while it set up its own database. Grafana logs a warning that it cannot remove older copies of its bundled plugins, because its root file system is read-only. It keeps them and carries on. Idle, Grafana used about 430 MiB and Prometheus about 35 MiB. Prometheus keeps its data in the `prometheus-data` volume and Grafana in `grafana-data`. The installer writes `monitoring/metrics_token` from `METRICS_TOKEN` readable by every user of the machine, because Prometheus runs as an unprivileged user inside its container. The token only opens the metrics page.
 
 > [!CAUTION]
 > Stop the stack with `make down` (checkout) or `docker compose stop` (install folder), which keep data. Never run `docker compose down -v`: the `-v` flag deletes the database volume and every practice session with it.
@@ -90,7 +92,7 @@ Tested on arm64 under Docker Desktop, not yet on a Raspberry Pi 5. The images ar
 | broker | 3 MiB | 0.0% |
 | Total | about 257 MiB | under 1% of one core |
 
-The images are 316 MB (server) and 45 MB (broker). Busy figures will be higher: the database grows its caches with use and every scoring and every sign-in takes memory and CPU for a moment. Adding the monitoring profile costs several hundred MiB more and was not measured. Run a 64-bit operating system (Raspberry Pi OS Lite 64-bit) and keep the data on an SSD, not a memory card.
+The images are 316 MB (server) and 45 MB (broker). Busy figures will be higher: the database grows its caches with use and every scoring and every sign-in takes memory and CPU for a moment. Adding the monitoring profile costs about 465 MiB more at rest (Grafana about 430 MiB and Prometheus about 35 MiB, measured once on the same Mac). Run a 64-bit operating system (Raspberry Pi OS Lite 64-bit) and keep the data on an SSD, not a memory card.
 
 What a Pi 5 would have left, assuming about 0.5 GB for the operating system and Docker and allowing the stack twice its idle figure: a 4 GB model has roughly 3 GB free after the stack and an 8 GB model roughly 7 GB. Both are comfortable for a household. This is an estimate from the Mac figures and not a measurement.
 
@@ -166,10 +168,11 @@ It must print `NTPSynchronized=yes`. If it says `no` wait for the network time o
 
 The broker refuses anonymous connections and gives each paired hub a login that can only publish under its own id. Before exposing anything to the internet:
 
-1. Put the API behind a reverse proxy with TLS (Caddy or Traefik) that connects to `127.0.0.1:8000` and set `TRUSTED_PROXY_HOPS` to the number of proxies and `TRUSTED_PROXY_CIDRS` to the address the proxy connects from as the server sees it (for example `172.18.0.1/32`). The server believes `X-Forwarded-For` only from that address and only for that many hops and refuses to start with hops but no address. Never publish port 8000 on a public address (`API_BIND`).
+1. Put the API behind a reverse proxy with TLS (Caddy or Traefik) that connects to `127.0.0.1:8000` and set `TRUSTED_PROXY_HOPS` to the number of proxies and `TRUSTED_PROXY_CIDRS` to the address the proxy connects from as the server sees it (for example `172.18.0.1/32`). The server believes `X-Forwarded-For` only from that address and only for that many hops. It refuses to start with hops but no address or with an entry it cannot read as an address or a network. Never publish port 8000 on a public address (`API_BIND`).
 2. Set `ALLOW_SIGNUP=false` once your household has accounts.
-3. Keep port 1883 closed to the internet. Hubs use TLS on 8883 or a VPN such as WireGuard or Tailscale.
-4. Keep `METRICS_TOKEN` empty unless you run Prometheus: `/metrics` is off until it is set.
+3. Leave `API_DOCS` off, as the compose stack does, so the API pages and `/openapi.json` are not served. Turn it on (`API_DOCS=true`) only to read them on a private network.
+4. Keep port 1883 closed to the internet. Hubs use TLS on 8883 or a VPN such as WireGuard or Tailscale.
+5. Keep `METRICS_TOKEN` empty unless you run Prometheus: `/metrics` is off until it is set.
 
 ## The database logins
 

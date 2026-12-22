@@ -1,6 +1,7 @@
 """Floods from many networks, spraying, readiness, the broker upgrade and the stored counter. Each test fails without its fix."""
 
 import json
+import re
 import subprocess
 import threading
 import time
@@ -17,14 +18,15 @@ from fastapi.testclient import TestClient
 from app import accounts as accounts_module
 from app.main import create_app
 
-from .helpers import PASSWORD, new_hub, pair, send_session, sign_up
+from .helpers import PASSWORD, PROXY_PEER, new_hub, pair, send_session, sign_up
 from .test_limits_and_deletion import parallel
 
 
 @pytest.fixture()
 def proxied(settings):
     with TestClient(
-        create_app(replace(settings, trusted_proxy_hops=1, trusted_proxy_cidrs=["10.0.0.0/8"]))
+        create_app(replace(settings, trusted_proxy_hops=1, trusted_proxy_cidrs=["10.0.0.0/8"])),
+        client=PROXY_PEER,
     ) as c:
         yield c
 
@@ -122,7 +124,8 @@ def test_only_a_few_password_hashes_run_at_once_and_the_rest_are_refused_fast(se
                 state["now"] -= 1
 
     with TestClient(
-        create_app(replace(settings, trusted_proxy_hops=1, trusted_proxy_cidrs=["10.0.0.0/8"]))
+        create_app(replace(settings, trusted_proxy_hops=1, trusted_proxy_cidrs=["10.0.0.0/8"])),
+        client=PROXY_PEER,
     ) as c:
         sign_up(c, "slow@example.test")
         with patch.object(PasswordHasher, "verify", slow):
@@ -412,6 +415,15 @@ def test_a_proxy_is_trusted_only_when_configured(settings):
     assert settings.trusted_proxy_hops == 0
 
 
+@pytest.mark.parametrize("bad", ["172.18.0.1/33", "proxy.local", "172.18.0.0/12/1"])
+def test_a_trusted_proxy_entry_that_is_not_a_network_stops_the_start_and_is_named(settings, bad):
+    from app.config import check_secrets
+
+    # found at start, not as a 500 on every limited route once a request comes in
+    with pytest.raises(RuntimeError, match=f"TRUSTED_PROXY_CIDRS has '{re.escape(bad)}'"):
+        check_secrets(replace(settings, trusted_proxy_hops=1, trusted_proxy_cidrs=["172.16.0.0/12", bad]))
+
+
 def test_database_passwords_off_this_machine_are_checked(settings):
     from app.config import check_secrets
 
@@ -494,6 +506,75 @@ def test_a_session_sent_while_the_server_was_down_arrives_exactly_once(mqtt_clie
         assert outcome("stored") >= before_stored + report.sent
     finally:
         again.stop()
+
+
+def test_a_hubs_backlog_held_through_an_outage_is_stored_whole(mqtt_client, mqtt_settings, caplog):
+    """300 notes messages a hub paced at one every 110 ms while the server was away, then its session message. The
+    broker hands them over as fast as the server takes them when it returns and every one is stored."""
+    import sys
+
+    from app.ingest import IngestHandler, Outcome
+    from app.mqtt_runner import MqttIngest
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "client"))
+    from melophos_client.mqtt import HubLink
+
+    from .conftest import BROKER_HOST, BROKER_PORT
+    from .test_mqtt_e2e import outcome, wait_for
+
+    owner = sign_up(mqtt_client)
+    hub = new_hub(mqtt_client)
+    mqtt_client.post("/api/v1/devices/pair", json={"code": hub.code}, headers=owner.headers)
+    assert mqtt_client.get("/api/v1/device", headers=hub.headers).json()["paired"] is True
+    first = mqtt_client.app.state.ingest
+    wait_for(lambda: first.healthy())
+    time.sleep(0.5)
+    first.stop()  # the server goes away and the broker queues for it
+    before = {o.value: outcome(o.value) for o in Outcome}
+    started = (datetime.now(UTC) - timedelta(hours=1)).isoformat()
+
+    def stamp(seq):
+        return {
+            "boot": 1,
+            "seq": seq,
+            "session_ref": "b1-s1",
+            "started_at": started,
+            "profile_id": "piano-61",
+        }
+
+    acked = 0
+    with HubLink(BROKER_HOST, BROKER_PORT, hub.device_id, hub.secret) as link:
+        for seq in range(1, 301):
+            sent_at = time.monotonic()
+            note = 60 + seq % 12
+            pressed = [
+                {"t_ms": seq * 250, "note": note, "velocity": 80},
+                {"t_ms": seq * 250 + 120, "note": note, "velocity": 0},
+            ]
+            acked += link.publish(f"melophos/{hub.device_id}/notes", {**stamp(seq), "events": pressed})
+            time.sleep(max(0.0, 0.110 - (time.monotonic() - sent_at)))
+        acked += link.publish(f"melophos/{hub.device_id}/session", stamp(301))
+    assert acked == 301
+    again = MqttIngest(
+        mqtt_settings.mqtt_host,
+        mqtt_settings.mqtt_port,
+        first._username,
+        mqtt_settings.mqtt_password,
+        IngestHandler(mqtt_client.app.state.pool, mqtt_client.app.state.store),
+        client_id=first.client_id,
+    )
+    with caplog.at_level("WARNING", logger="melophos.ingest"):
+        again.start()
+        try:
+            wait_for(lambda: sum(outcome(k) - n for k, n in before.items()) >= 301, 300)
+            time.sleep(1.0)
+        finally:
+            again.stop()
+    counts = {k: outcome(k) - n for k, n in before.items() if outcome(k) != n}
+    assert counts == {"stored": 301}
+    listed = mqtt_client.get("/api/v1/sessions", headers=owner.headers).json()["items"]
+    assert [s["summary"]["notes_played"] for s in listed] == [300]
+    assert not [r for r in caplog.records if r.getMessage().startswith("refused ")]
 
 
 def test_the_server_connects_with_a_fixed_client_id_and_a_persistent_session():

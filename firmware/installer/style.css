@@ -1,0 +1,28 @@
+/* served from the same origin as the page: the content security policy allows no inline styles */
+:root { --bg: #ffffff; --text: #111111; --muted: #3b3b3b; --accent: #0b3d91; --on-accent: #ffffff; --line: #111111; }
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #0e0e12; --text: #f2f2f5; --muted: #c8c8d0; --accent: #9ec5ff; --on-accent: #0e0e12; --line: #f2f2f5; }
+}
+body { margin: 0; background: var(--bg); color: var(--text); font: 1.125rem/1.6 system-ui, sans-serif; }
+main { max-width: 40rem; margin: 0 auto; padding: 2rem 1rem 4rem; }
+h1 { font-size: 1.75rem; line-height: 1.2; }
+p, li { max-width: 60ch; }
+.muted { color: var(--muted); }
+ol { padding-left: 1.5rem; }
+/* the install button is slotted in below: a 44 px target with a border that does not rely on colour */
+button.install { min-height: 2.75rem; min-width: 2.75rem; padding: 0.5rem 1.5rem; font: inherit; font-weight: 600;
+  background: var(--accent); color: var(--on-accent); border: 2px solid var(--line); border-radius: 0.5rem; cursor: pointer; }
+button.install:focus-visible { outline: 3px solid var(--text); outline-offset: 3px; }
+.box { border: 2px solid var(--line); border-radius: 0.5rem; padding: 1rem; margin: 1.5rem 0; }
+a { color: var(--text); text-decoration: underline; text-underline-offset: 0.15em; }
+a:focus-visible { outline: 3px solid var(--text); outline-offset: 2px; }
+/* ESP Web Tools draws its dialogs on white with these two colours: buttons and links in the page's blue (10.04:1)
+   and the erase warning in a darker red than its own (6.54:1 against 4.29:1) */
+ewt-install-dialog, ewt-no-port-picked-dialog { --md-sys-color-primary: #0b3d91; --danger-color: #b3261e; }
+/* nothing inside the button shows until the library defines it, so a failed load never shows the button and both messages at once */
+esp-web-install-button:not(:defined) > * { display: none; }
+/* the message for a library that never loaded. it is hidden once the button is defined and appears after 3 seconds
+   otherwise, so a normal load never flashes it */
+.not-loaded { display: block; margin-top: 0.5rem; animation: not-loaded 0s 3s both; }
+esp-web-install-button:defined ~ .not-loaded { display: none; }
+@keyframes not-loaded { from { visibility: hidden; } to { visibility: visible; } }

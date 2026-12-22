@@ -8,7 +8,8 @@ requires-python = ">=3.12"
 dependencies = ["httpx>=0.28", "paho-mqtt>=2.1"]
 
 [project.optional-dependencies]
-dev = ["pytest>=8.4", "ruff>=0.14", "mypy>=1.18"]
+# pydantic is for the contract test, which checks the simulator's messages with the server's own models
+dev = ["pytest>=8.4", "ruff>=0.14", "mypy>=1.18", "pydantic>=2.11"]
 
 [project.scripts]
 melophos-sim = "melophos_client.simulator:main"

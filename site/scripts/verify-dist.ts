@@ -1,6 +1,7 @@
 // checks the exported site in out/. the build fails on any of these:
 // a broken link or fragment, an image with no alt text, a third party request, an inline script or style,
-// a duplicate id, a page without one h1, a missing sitemap entry, text that breaks the writing rules
+// a duplicate id, a page without one h1, a missing sitemap entry, a file cached for good under a name the next build
+// can reuse, text that breaks the writing rules
 // and, in a production build, any placeholder the owner has not filled.
 // run on its own with: node scripts/verify-dist.ts   (--links-only runs only the link checks)
 
@@ -12,6 +13,7 @@ import { PAGE_FIGURES } from "../src/lib/facts.ts";
 import { STATUS_WORD } from "../src/data/status.ts";
 import { STUDIO_CLAIMS } from "../src/data/studio-state.ts";
 import { hardwareProblems, privateProblems } from "../src/lib/guards.ts";
+import { cacheProblems } from "../src/lib/caching.ts";
 import { proseSentences, visibleText } from "../src/lib/words.ts";
 
 const DIST = join(process.cwd(), "out");
@@ -183,6 +185,14 @@ if (!linksOnly) {
   const ids = [...feed.matchAll(/<entry>[\s\S]*?<id>([^<]+)<\/id>/g)].map((m) => m[1] ?? "");
   if (new Set(ids).size !== ids.length) problems.push("changelog.xml: two entries share an id");
   if (/#r\d+/.test(feed)) problems.push("changelog.xml: an address built from a position in the list, which changes when a release is added");
+}
+
+if (!linksOnly) {
+  // the host's cache rules in public/_headers against the files the export holds: see src/lib/caching.ts
+  const idFile = join(process.cwd(), ".next", "BUILD_ID");
+  const buildId = existsSync(idFile) ? readFileSync(idFile, "utf8").trim() : "";
+  const served = files.map((f) => `/${relative(DIST, f).split("\\").join("/")}`);
+  problems.push(...cacheProblems(readFileSync(join(process.cwd(), "public", "_headers"), "utf8"), served, buildId));
 }
 
 if (problems.length > 0) {

@@ -1,6 +1,20 @@
 #include "ota_esp.h"
 
 #include "melophos_config.h"
+#include "ota.h"
+
+// every image carries its version as text for tools/sign_image.py, which refuses to sign a version the image
+// does not carry. extern "C" keeps the symbol name plain. The linker drops data nothing refers to, so
+// keepVersionMarker() refers to it from begin(), which setup() calls in every build
+extern "C" const char melophosVersionMarker[] = MELOPHOS_VERSION_MARKER(MELOPHOS_VERSION_NUMBER);
+
+namespace {
+void keepVersionMarker() {
+    // a volatile copy of the address cannot be optimised away, so the reference and the text stay in the image
+    const char *volatile keep = melophosVersionMarker;
+    (void)keep;
+}
+}  // namespace
 
 #ifdef MELOPHOS_ENABLE_OTA
 
@@ -10,7 +24,6 @@
 #include <esp_ota_ops.h>
 
 #include "kv_nvs.h"
-#include "ota.h"
 #include "tls_transport.h"
 
 // the Arduino core marks a new image valid on boot unless this says otherwise:
@@ -56,38 +69,27 @@ class EspSlot : public FirmwareSlot {
 
 // every read has a time-out: 8 s to connect, 10 s for each read, 15 s without
 // a byte ends the transfer and 10 minutes ends it whatever happens. The
-// server's certificate is checked against UPDATE_CA_CERT. There is no
-// setInsecure() anywhere
+// server's certificate is checked against the certificate authority
+// provisioned into the hub, the broker's. There is no setInsecure() anywhere
 class HttpsFetcher : public Fetcher {
    public:
     explicit HttpsFetcher(IdentityStore &identity) : identity_(identity) {}
     bool get(const char *url, size_t maxBytes, bool (*onData)(void *, const uint8_t *, size_t), void *context) override {
-        // https://host[:port]/path, already checked by isHttpsUrl
-        char host[80];
-        uint16_t port = 443;
-        const char *p = url + 8;
-        size_t n = 0;
-        while (*p && *p != '/' && *p != ':' && n < sizeof host - 1) {
-            host[n++] = *p++;
+        // the host-tested parser in lib/ota: a long host or a bad port is refused, never cut short
+        HttpsUrl target;
+        if (!parseHttpsUrl(url, target)) {
+            return false;
         }
-        host[n] = '\0';
-        if (*p == ':') {
-            port = (uint16_t)atoi(p + 1);
-            while (*p && *p != '/') {
-                p++;
-            }
-        }
-        const char *path = *p ? p : "/";
         WiFiClientSecure client;
         // the same checks as the broker: the chain, the host name, every certificate's dates and the clock
-        if (secureConnect(client, identity_, host, port) != nullptr) {
+        if (secureConnect(client, identity_, target.host, target.port) != nullptr) {
             return false;
         }
         HTTPClient http;
         http.setConnectTimeout(8000);
         http.setTimeout(10000);
         http.setFollowRedirects(HTTPC_DISABLE_FOLLOW_REDIRECTS);  // a redirect could leave the verified host
-        if (!http.begin(client, host, port, path, true) || http.GET() != 200) {
+        if (!http.begin(client, target.host, target.port, target.path, true) || http.GET() != 200) {
             http.end();
             return false;
         }
@@ -139,6 +141,7 @@ const uint8_t kBoard = kBoardBringup;
 }  // namespace
 
 void OtaService::begin(Flash &stateFlash) {
+    keepVersionMarker();
     // a signature routine that fails its known answer or a key that cannot be ours, means no updates
     if (!signatureSelfTest() || !publicKeyUsable(publicKey)) {
         Serial.println("update: the signature self-test or the built-in key failed, so updates are switched off");
@@ -183,7 +186,9 @@ const char *OtaService::checkNow(uint32_t runningVersion) {
 
 namespace melophos {
 
-void OtaService::begin(Flash &) {}
+void OtaService::begin(Flash &) {
+    keepVersionMarker();
+}
 void OtaService::tick(uint32_t, bool) {}
 bool OtaService::enabled() const {
     return false;

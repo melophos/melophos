@@ -15,11 +15,13 @@ permissions:
 jobs:
   gitleaks:
     name: Gitleaks
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # the whole history, so a secret added in one commit and removed in the next is still found
+          fetch-depth: 0
           persist-credentials: false
       - name: Install Gitleaks
         env:
@@ -30,5 +32,30 @@ jobs:
           echo "$SHA256  $RUNNER_TEMP/gitleaks.tar.gz" | sha256sum -c -
           tar -xz -C "$RUNNER_TEMP" -f "$RUNNER_TEMP/gitleaks.tar.gz" gitleaks
           sudo mv "$RUNNER_TEMP/gitleaks" /usr/local/bin/gitleaks
-      - name: Run Gitleaks
-        run: gitleaks detect --no-git --redact --exit-code=1
+      - name: Scan the working tree
+        run: gitleaks dir --redact --exit-code=1 .
+      # a pull request is checked commit by commit from where it left main. a push to main checks the whole history
+      # of every branch and tag in the checkout.
+      # git log shows no diff for a merge commit unless asked, so a line added while resolving a merge would never be
+      # read. both scans add --diff-merges=first-parent, which shows each merge as the change it made to the branch it
+      # was merged into, an octopus merge included.
+      # when git log fails, gitleaks reads nothing and reports no leaks. so each scan first checks that git can read
+      # its range with the same options. an error there stops the job
+      - name: Scan the commits of the pull request
+        if: github.event_name == 'pull_request'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          for rev in "$BASE" "$HEAD"; do
+            git cat-file -e "$rev^{commit}" || { echo "::error::the commit '$rev' is not in the checkout, so nothing was scanned"; exit 1; }
+          done
+          git log --diff-merges=first-parent "$BASE..$HEAD" -1 >/dev/null
+          gitleaks git --redact --exit-code=1 --log-opts="--diff-merges=first-parent $BASE..$HEAD" .
+      # the options gitleaks uses when it is given none, plus --diff-merges=first-parent
+      - name: Scan the whole history
+        if: github.event_name == 'push'
+        run: |
+          opts=(--full-history --all --diff-filter=tuxdb --diff-merges=first-parent)
+          git log "${opts[@]}" -1 >/dev/null
+          gitleaks git --redact --exit-code=1 --log-opts="${opts[*]}" .

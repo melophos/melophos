@@ -21,8 +21,13 @@ bool ok(char *reply, size_t cap) {
     return true;
 }
 
-// splits at the first space. Returns false when there is no word
-bool nextWord(const char *&p, const char *end, char *out, size_t cap) {
+// what nextWord found. An optional word (a port, a password) may be left out, but one that is there and
+// cannot be read must be refused. Taken as left out, a 12 digit port would be saved as the default port
+enum class Found : uint8_t { Ok, None, TooLong, OpenQuote };
+
+// splits at the first space. out always ends in a NUL and is empty unless the result is Ok
+Found nextWord(const char *&p, const char *end, char *out, size_t cap) {
+    out[0] = '\0';
     while (p < end && *p == ' ') {
         p++;
     }
@@ -32,25 +37,47 @@ bool nextWord(const char *&p, const char *end, char *out, size_t cap) {
         p++;
         while (p < end && *p != '"') {
             if (n + 1 >= cap) {
-                return false;
+                out[0] = '\0';
+                return Found::TooLong;
             }
             out[n++] = *p++;
         }
         if (p >= end) {
-            return false;  // the quote never closed
+            out[0] = '\0';
+            return Found::OpenQuote;
         }
         p++;  // the closing quote
         out[n] = '\0';
-        return n > 0;
+        return n > 0 ? Found::Ok : Found::None;  // "" counts as left out
     }
     while (p < end && *p != ' ') {
         if (n + 1 >= cap) {
-            return false;
+            out[0] = '\0';
+            return Found::TooLong;
         }
         out[n++] = *p++;
     }
     out[n] = '\0';
-    return n > 0;
+    return n > 0 ? Found::Ok : Found::None;
+}
+
+// the reply for a word that is there but cannot be read
+const char *unreadable(Found w, const char *tooLong) {
+    return w == Found::OpenQuote ? "a quoted word has no closing quote" : tooLong;
+}
+
+// an optional port: left out it is the default, too long to read or left open it is refused
+bool portWord(const char *&p, const char *end, char *port, size_t cap, const char *fallback, const char **why) {
+    Found w = nextWord(p, end, port, cap);
+    if (w == Found::None) {
+        snprintf(port, cap, "%s", fallback);
+        return true;
+    }
+    if (w != Found::Ok) {
+        *why = unreadable(w, "the port must be a number from 1 to 65535");
+        return false;
+    }
+    return true;
 }
 
 }  // namespace
@@ -67,26 +94,30 @@ bool handleProvisionCommand(IdentityStore &store, const char *line, size_t lengt
     const char *p = line;
     const char *end = line + length;
     char verb[16];
-    if (!nextWord(p, end, verb, sizeof verb)) {
+    if (nextWord(p, end, verb, sizeof verb) != Found::Ok) {
         return fail(reply, cap, "unknown command: use wifi, broker, api, supply, device, ca, clear or show");
     }
     const char *why = "";
     if (!strcmp(verb, "wifi")) {
         char ssid[40], pass[80];
         pass[0] = '\0';
-        if (!nextWord(p, end, ssid, sizeof ssid)) {
+        if (nextWord(p, end, ssid, sizeof ssid) != Found::Ok) {
             return fail(reply, cap, "wifi needs a network name");
         }
-        nextWord(p, end, pass, sizeof pass);
+        // left out, the network is open. Too long to read or left open, it is refused and never stored as open
+        Found w = nextWord(p, end, pass, sizeof pass);
+        if (w == Found::TooLong || w == Found::OpenQuote) {
+            return fail(reply, cap, unreadable(w, "the Wi-Fi password must be empty or 8 to 63 printable characters"));
+        }
         return store.setWifi(ssid, pass, &why) ? ok(reply, cap) : fail(reply, cap, why);
     }
     if (!strcmp(verb, "broker")) {
         char host[80], port[12];
-        if (!nextWord(p, end, host, sizeof host)) {
+        if (nextWord(p, end, host, sizeof host) != Found::Ok) {
             return fail(reply, cap, "broker needs a host and an optional port");
         }
-        if (!nextWord(p, end, port, sizeof port)) {
-            strcpy(port, "8883");  // the TLS port
+        if (!portWord(p, end, port, sizeof port, "8883", &why)) {  // 8883 is the TLS port
+            return fail(reply, cap, why);
         }
         uint32_t parsed = 0;
         if (!parseUnsigned(port, 65535, parsed) || parsed < 1) {
@@ -97,11 +128,11 @@ bool handleProvisionCommand(IdentityStore &store, const char *line, size_t lengt
     }
     if (!strcmp(verb, "api")) {
         char host[80], port[12];
-        if (!nextWord(p, end, host, sizeof host)) {
+        if (nextWord(p, end, host, sizeof host) != Found::Ok) {
             return fail(reply, cap, "api needs a host and an optional port");
         }
-        if (!nextWord(p, end, port, sizeof port)) {
-            strcpy(port, "443");
+        if (!portWord(p, end, port, sizeof port, "443", &why)) {
+            return fail(reply, cap, why);
         }
         uint32_t parsed = 0;
         if (!parseUnsigned(port, 65535, parsed) || parsed < 1) {
@@ -112,7 +143,7 @@ bool handleProvisionCommand(IdentityStore &store, const char *line, size_t lengt
     }
     if (!strcmp(verb, "supply")) {
         char ma[12];
-        if (!nextWord(p, end, ma, sizeof ma)) {
+        if (nextWord(p, end, ma, sizeof ma) != Found::Ok) {
             return fail(reply, cap, "supply needs the adapter's rating in mA, for example 3000");
         }
         uint32_t parsed = 0;
@@ -124,7 +155,7 @@ bool handleProvisionCommand(IdentityStore &store, const char *line, size_t lengt
     }
     if (!strcmp(verb, "device")) {
         char id[80], secret[80];
-        if (!nextWord(p, end, id, sizeof id) || !nextWord(p, end, secret, sizeof secret)) {
+        if (nextWord(p, end, id, sizeof id) != Found::Ok || nextWord(p, end, secret, sizeof secret) != Found::Ok) {
             return fail(reply, cap, "device needs an id and a secret");
         }
         return store.setDevice(id, secret, &why) ? ok(reply, cap) : fail(reply, cap, why);
@@ -137,7 +168,7 @@ bool handleProvisionCommand(IdentityStore &store, const char *line, size_t lengt
         bool done = false;
         const char *message = "out of memory";
         if (b64 && pem) {
-            if (!nextWord(p, end, b64, b64Cap)) {
+            if (nextWord(p, end, b64, b64Cap) != Found::Ok) {
                 message = "ca needs the certificate as one line of base64";
             } else {
                 size_t n = base64Decode(b64, strlen(b64), pem, idlimits::kCa + 7);
@@ -157,7 +188,7 @@ bool handleProvisionCommand(IdentityStore &store, const char *line, size_t lengt
 #ifndef MELOPHOS_RELEASE
     if (!strcmp(verb, "insecure")) {
         char v[8];
-        if (!nextWord(p, end, v, sizeof v) || (strcmp(v, "on") != 0 && strcmp(v, "off") != 0)) {
+        if (nextWord(p, end, v, sizeof v) != Found::Ok || (strcmp(v, "on") != 0 && strcmp(v, "off") != 0)) {
             return fail(reply, cap, "insecure needs on or off");
         }
         return store.setInsecure(!strcmp(v, "on"), &why) ? ok(reply, cap) : fail(reply, cap, why);
@@ -165,7 +196,7 @@ bool handleProvisionCommand(IdentityStore &store, const char *line, size_t lengt
 #endif
     if (!strcmp(verb, "clear")) {
         char what[8];
-        if (!nextWord(p, end, what, sizeof what)) {
+        if (nextWord(p, end, what, sizeof what) != Found::Ok) {
             return fail(reply, cap, "clear needs device or all");
         }
         if (!strcmp(what, "device")) {

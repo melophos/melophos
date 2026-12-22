@@ -119,17 +119,16 @@ void test_a_restored_session_keeps_its_event_times_when_the_clock_is_not_zero() 
     TEST_ASSERT_NULL(strstr(s.text.c_str(), "4294"));  // no wrapped negative times
 }
 
-// 9: a real-time byte inside a Bluetooth message carries its own timestamp byte
+// 9: a real-time byte inside a Bluetooth note on breaks the BLE-MIDI layout, even with its own timestamp byte:
+// real-time messages sit between messages or inside a sysex, never inside another message. The note is refused
 void test_bluetooth_midi_with_a_clock_byte_inside_a_note_on() {
     for (uint8_t ts : {0x82, 0x9A, 0xB0, 0xF0}) {
         uint8_t pkt[] = {0x80, 0x81, 0x90, ts, 0xF8, 0x3C, 0x64};
         BleMidiParser p;
         CollectSink s;
         p.feedPacket(pkt, sizeof pkt, 0, s);
-        TEST_ASSERT_EQUAL(1, (int)s.notes.size());
-        TEST_ASSERT_EQUAL(60, s.notes[0].note);
-        TEST_ASSERT_EQUAL(100, s.notes[0].velocity);
-        TEST_ASSERT_EQUAL(0, s.notes[0].channel);
+        TEST_ASSERT_EQUAL(0, (int)s.notes.size());
+        TEST_ASSERT_EQUAL(1, (int)p.badPackets());
     }
 }
 
@@ -293,7 +292,7 @@ void test_a_pop_never_removes_a_message_that_replaced_the_one_it_looked_at() {
         };
         for (int i = 0; i < 8; i++) {
             link.pump();
-            clock.advance(10);
+            clock.advance(MqttLink::kSendEveryMs);  // one publish per pace step, so every pump may send
         }
         int goodSent = 0;
         for (auto &m : mqtt.sent) {

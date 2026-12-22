@@ -1,0 +1,1 @@
+{"id": "black", "name": "Unknown field in geometry", "type": "keyboard", "notes": {"lowest": 21, "highest": 108}, "geometry": {"white_key_mm": 23.5, "black_key_mm": 13}, "leds": {"layout": "per-key"}}

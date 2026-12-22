@@ -66,7 +66,7 @@ TlsTransport transport(identity);
 HttpsApi httpsApi(identity);
 PairingFsm pairing(appClock, httpsApi, identity, wall);
 void sayTime(const char *line);
-OfflineQueue &queue = *new OfflineQueue();  // 36 kB: on the heap, since static data of that size does not fit the classic ESP32
+OfflineQueue &queue = *new OfflineQueue();  // about 40 kB: on the heap, since static data of that size does not fit the classic ESP32
 MutexLock queueLock;
 MutexLock statusLock;
 SessionPublisher *publisher = nullptr;
@@ -78,7 +78,6 @@ Outbox *outbox = nullptr;
 NoteBus *noteBus = nullptr;
 NetworkController *controller = nullptr;
 volatile bool wifiStarted = false;
-char restoredRef[kRefMax + 1] = "";
 // written by the main loop, copied by the network task, both under statusLock
 StatusInfo sharedStatus{"", "", false, false, false, false, 0};
 
@@ -176,12 +175,13 @@ void Network::begin(NoteBus &bus, Flash &stateFlash, Flash &outboxFlash) {
     publisher = &thePublisher;
     outbox = &theOutbox;
     publisher->setEndListener(outbox);
+    outbox->attach(queue);  // before load: the queue watches the restored session's drops from the start
     // a session that was not delivered before the last power cut goes out now
     Outbox::Saved *saved = new (std::nothrow) Outbox::Saved();
     if (saved != nullptr && outbox->load(*saved)) {
-        publisher->restore(saved->ref, saved->profile, saved->mode, saved->startWall, saved->events, saved->count, millis());
-        strncpy(restoredRef, saved->ref, kRefMax);
-        Serial.printf("outbox: restored session %s with %u unsent events\n", saved->ref, (unsigned)saved->count);
+        publisher->restore(saved->ref, saved->profile, saved->mode, saved->startWall, saved->events, saved->count, millis(), saved->lost);
+        Serial.printf("outbox: restored session %s with %u unsent events (%u older ones were not kept and count as dropped)\n", saved->ref,
+                      (unsigned)saved->count, (unsigned)saved->lost);
     }
     delete saved;
     xTaskCreate(networkTask, "network", 10240, nullptr, 1, nullptr);
@@ -197,10 +197,7 @@ void Network::poll() {
         publisher->redate(delta, since);  // dates taken from a wrong clock move to the server's
     }
     publisher->tick(millis());
-    if (restoredRef[0] != '\0' && !queue.hasSession(restoredRef)) {
-        outbox->markDelivered();  // the saved copy is not needed any more
-        restoredRef[0] = '\0';
-    }
+    outbox->settle(queue);  // a saved session with nothing left in the queue is marked delivered, restored or not
 }
 
 void Network::onNote(const NoteEvent &event) {

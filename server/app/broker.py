@@ -1,7 +1,7 @@
 """The MQTT broker's side of pairing: one broker login per device, limited to that device's own topics."""
 
 import secrets
-from typing import Protocol
+from typing import Any, Protocol, cast
 
 
 class BrokerError(RuntimeError):
@@ -239,6 +239,100 @@ class DynsecBroker:
             offset += len(names)
             if not names or offset >= int(data.get("totalCount", 0)):
                 return found
+
+
+EVENTS_ROLE = "events"
+HOME_ASSISTANT_ROLE = "homeassistant"
+# four levels, so neither the hub rule (`melophos/%u/<kind>`) nor the ingest filter (`melophos/+/+`) can reach them
+EVENT_TOPIC = f"{TOPIC_ROOT}/events/+/session"
+DISCOVERY_PREFIX = "homeassistant"
+# Home Assistant's discovery topic is <prefix>/<component>/<node id>/<object id>/config. The node id is always ours,
+# so the server's login cannot write discovery for anything else
+DISCOVERY_TOPIC = f"{DISCOVERY_PREFIX}/+/melophos/+/config"
+HA_STATUS_TOPIC = f"{DISCOVERY_PREFIX}/status"
+
+
+def event_topic(device_id: str) -> str:
+    return f"{TOPIC_ROOT}/events/{device_id}/session"
+
+
+def ensure_event_roles(broker: DynsecBroker) -> None:
+    """Two more roles, made only when Home Assistant is configured. Idempotent.
+
+    `events` is the server's publisher: it may send session events and its own discovery and read Home Assistant's
+    birth message, so discovery can be sent again when Home Assistant restarts. `homeassistant` is read-only: it
+    may read those two kinds of topic and publish its own status and nothing else, so it never sees a hub's notes
+    and cannot publish as a hub or as the server.
+
+    Any rule a role holds that is not listed here is removed, so a rule taken out of this list in a later version
+    is gone from the broker after the next start too."""
+    wanted = {
+        EVENTS_ROLE: {
+            ("publishClientSend", EVENT_TOPIC),
+            ("publishClientSend", DISCOVERY_TOPIC),
+            ("subscribeLiteral", HA_STATUS_TOPIC),
+            ("publishClientReceive", HA_STATUS_TOPIC),
+        },
+        HOME_ASSISTANT_ROLE: {
+            ("subscribePattern", f"{TOPIC_ROOT}/events/#"),
+            ("subscribePattern", f"{DISCOVERY_PREFIX}/#"),
+            ("publishClientReceive", EVENT_TOPIC),
+            ("publishClientReceive", DISCOVERY_TOPIC),
+            ("publishClientReceive", HA_STATUS_TOPIC),
+            ("publishClientSend", HA_STATUS_TOPIC),
+        },
+    }
+    broker._run(
+        [cast(dict[str, object], {"command": "createRole", "rolename": role}) for role in wanted]
+        + [
+            DynsecBroker._acl(role, kind, topic)
+            for role, rules in wanted.items()
+            for kind, topic in sorted(rules)
+        ],
+        tolerate=("already exists", "already"),
+    )
+    for role, rules in wanted.items():
+        found: dict[str, Any] = broker._send([{"command": "getRole", "rolename": role}])[0]
+        acls = (found.get("data") or {}).get("role", {}).get("acls", [])
+        stray = [a for a in acls if (a.get("acltype"), a.get("topic")) not in rules]
+        if stray:
+            broker._run(
+                [
+                    {
+                        "command": "removeRoleACL",
+                        "rolename": role,
+                        "acltype": a["acltype"],
+                        "topic": a["topic"],
+                    }
+                    for a in stray
+                ]
+            )
+
+
+def ensure_login(broker: DynsecBroker, username: str, password: str, role: str, clientid: str | None) -> None:
+    """A login with exactly one role, its password made to match the environment on every start. A login that
+    already exists with any other roles belongs to something else (the ingest login, a hub) and is refused, so a
+    name set by mistake can never take that login's password or role over."""
+    found: dict[str, Any] = broker._send([{"command": "getClient", "username": username}])[0]
+    if not found.get("error"):
+        client = (found.get("data") or {}).get("client", {})
+        roles = sorted(str(r.get("rolename")) for r in client.get("roles", []) if isinstance(r, dict))
+        if roles != [role] or client.get("groups"):
+            raise BrokerError(
+                f"the broker login {username} already exists for something else, so it is not reused"
+            )
+    create: dict[str, object] = {
+        "command": "createClient",
+        "username": username,
+        "password": password,
+        "roles": [{"rolename": role}],
+    }
+    if clientid:
+        create["clientid"] = clientid
+    broker._run([create], tolerate=("already exists",))
+    broker._run([{"command": "setClientPassword", "username": username, "password": password}])
+    if clientid:
+        broker._run([{"command": "setClientId", "username": username, "clientid": clientid}])
 
 
 def reconcile(broker: DynsecBroker, due: set[str]) -> list[str]:

@@ -1,0 +1,1 @@
+{ "id": "dotted-lowest", "name": "notes.lowest at the top level", "type": "keyboard", "notes": { "highest": 108 }, "notes.lowest": 21, "geometry": { "white_key_mm": 23.5 }, "leds": { "layout": "per-key" } }

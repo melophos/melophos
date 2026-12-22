@@ -16,6 +16,13 @@ bool failWith(char *reply, size_t cap, const char *why) {
     return false;
 }
 
+// the store's refusal in words. A refusal for coming too soon says how long to wait
+bool failStatus(const ProfileStore &store, ProfileStore::Status s, char *reply, size_t cap) {
+    char why[160];
+    store.describe(s, why, sizeof why);
+    return failWith(reply, cap, why);
+}
+
 bool word(const char *msg, size_t len, const char *w, const char **rest, size_t *restLen) {
     size_t n = strlen(w);
     if (len < n || memcmp(msg, w, n) != 0 || (len > n && msg[n] != ' ')) {
@@ -36,6 +43,15 @@ bool copyId(const char *s, size_t n, char *out) {
     return strlen(out) == n;  // an embedded NUL would shorten it
 }
 
+// a fretboard has no renderer yet: as the active profile its lights would stay dark without a word
+bool refuseFretboard(char *reply, size_t cap) {
+    TextOut o(reply, cap);
+    o.raw("{\"ok\":false,\"message\":\"a fretboard profile can be stored but ");
+    o.raw(kFretboardNotLit);
+    o.raw(": switch to a keyboard profile\"}");
+    return false;
+}
+
 }  // namespace
 
 bool handleProfileCommand(ProfileStore &store, const char *message, size_t length, char *reply, size_t cap,
@@ -52,20 +68,26 @@ bool handleProfileCommand(ProfileStore &store, const char *message, size_t lengt
 
     if (word(message, length, "list", &rest, &restLen) && restLen == 0) {
         TextOut o(reply, cap);
-        char active[limits::kIdMax + 1] = "";
-        store.activeId(active, sizeof active);
+        char active[limits::kIdMax + 1];
+        if (!store.keysProfileId(active, sizeof active)) {
+            // the keys run the built-in piano-88, not a stored profile: none is set, the stored one is a fretboard
+            // an older build allowed or it did not read back when it was applied. The status names piano-88 then
+            active[0] = '\0';
+        }
         o.raw("{\"ok\":true,\"active\":");
         o.str(active);
         o.raw(",\"profiles\":[");
+        bool first = true;  // an entry that cannot be read is left out, so the comma follows what was written
         for (int i = 0; i < store.count(); i++) {
             char pid[limits::kIdMax + 1];
             Profile p;
             if (!store.idAt(i, pid, sizeof pid) || store.load(pid, p) != ProfileStore::Ok) {
                 continue;
             }
-            if (i) {
+            if (!first) {
                 o.raw(",");
             }
+            first = false;
             o.raw("{\"id\":");
             o.str(p.id);
             o.raw(",\"name\":");
@@ -82,9 +104,19 @@ bool handleProfileCommand(ProfileStore &store, const char *message, size_t lengt
         if (!copyId(rest, restLen, id)) {
             return failWith(reply, cap, "switch needs a profile id of 1 to 32 characters");
         }
+        // only a profile that reads back now can be checked, so anything else is refused: an unreadable one would
+        // otherwise skip the fretboard check and become active
+        Profile target;
+        ProfileStore::Status loaded = store.load(id, target);
+        if (loaded != ProfileStore::Ok) {
+            return failStatus(store, loaded, reply, cap);
+        }
+        if (target.type != ProfileType::Keyboard) {
+            return refuseFretboard(reply, cap);
+        }
         ProfileStore::Status s = store.setActive(id);
         if (s != ProfileStore::Ok) {
-            return failWith(reply, cap, ProfileStore::message(s));
+            return failStatus(store, s, reply, cap);
         }
         if (activeChanged) {
             *activeChanged = true;
@@ -99,14 +131,18 @@ bool handleProfileCommand(ProfileStore &store, const char *message, size_t lengt
         if (!copyId(rest, restLen, id)) {
             return failWith(reply, cap, "remove needs a profile id of 1 to 32 characters");
         }
-        char active[limits::kIdMax + 1] = "";
-        store.activeId(active, sizeof active);
+        char before[limits::kIdMax + 1] = "";
+        char after[limits::kIdMax + 1] = "";
+        store.activeId(before, sizeof before);
         ProfileStore::Status s = store.remove(id);
-        if (s != ProfileStore::Ok) {
-            return failWith(reply, cap, ProfileStore::message(s));
+        store.activeId(after, sizeof after);
+        if (activeChanged && strcmp(before, after) != 0) {
+            // the hub falls back to the default profile. A remove that failed after the pointer was cleared has
+            // changed it too
+            *activeChanged = true;
         }
-        if (activeChanged && !strcmp(active, id)) {
-            *activeChanged = true;  // the hub falls back to the default profile
+        if (s != ProfileStore::Ok) {
+            return failStatus(store, s, reply, cap);
         }
         TextOut o(reply, cap);
         o.raw("{\"ok\":true}");
@@ -120,9 +156,12 @@ bool handleProfileCommand(ProfileStore &store, const char *message, size_t lengt
         }
         char active[limits::kIdMax + 1] = "";
         store.activeId(active, sizeof active);
+        if (p.type != ProfileType::Keyboard && !strcmp(active, p.id)) {
+            return refuseFretboard(reply, cap);
+        }
         ProfileStore::Status s = store.save(p);
         if (s != ProfileStore::Ok) {
-            return failWith(reply, cap, ProfileStore::message(s));
+            return failStatus(store, s, reply, cap);
         }
         if (activeChanged && !strcmp(active, p.id)) {
             *activeChanged = true;  // the stored copy changed under the running one
