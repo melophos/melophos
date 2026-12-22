@@ -296,6 +296,9 @@ void test_plucked_notes_in_white_noise() {
     for (float hz : {82.41f, 329.63f, 987.77f, 1318.51f}) {
         char line[200];
         int used = snprintf(line, sizeof line, "%.2f Hz at 48000 Hz in white noise, right/wrong/none of 40:", hz);
+        if (used < 0 || used >= (int)(sizeof line)) {
+            used = used < 0 ? 0 : (int)(sizeof line) - 1;
+        }
         for (int snr : {15, 12, 10, 8}) {
             int right = 0, wrong = 0, none = 0;
             for (int w = 0; w < 40; w++) {
@@ -317,7 +320,11 @@ void test_plucked_notes_in_white_noise() {
                     wrong++;
                 }
             }
-            used += snprintf(line + used, sizeof line - used, " %d dB %d/%d/%d", snr, right, wrong, none);
+            // snprintf gives the length it wanted, not what it wrote, so a full line stops growing at its last byte
+            int wrote = snprintf(line + used, sizeof line - used, " %d dB %d/%d/%d", snr, right, wrong, none);
+            if (wrote > 0) {
+                used += wrote < (int)(sizeof line) - used ? wrote : (int)(sizeof line) - 1 - used;
+            }
             if (snr == 15) {
                 TEST_ASSERT_EQUAL_INT_MESSAGE(40, right, "every window right with noise 15 dB under the note");
             }
