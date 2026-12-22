@@ -4,7 +4,7 @@
 # pydantic for test/contract_check.py (which reads the server's models). cryptography and pydantic match
 # server/requirements.lock
 platformio==6.2.0
-cryptography==50.0.2
+cryptography==51.0.1
 jsonschema==4.26.0
 pydantic==2.14.4
 pydantic-core==2.50.5
