@@ -21,6 +21,7 @@ from . import __version__
 from .accounts import AccountStore
 from .broker import BrokerAdmin, DynsecBroker, NullBroker
 from .clock import announce_clock, check_clock, sync_status
+from .commands import CommandStore
 from .config import Settings, check_secrets, get_settings
 from .db import Row, check_least_privilege, make_pool, migrate, take_ingest_lock
 from .ingest import IngestHandler
@@ -142,6 +143,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.broker = broker
     app.state.resolver = system_resolver
     app.state.songs = SongStore(app.state.pool)
+    app.state.commands = CommandStore(app.state.pool)
     app.state.webhooks = WebhookStore(app.state.pool, SecretBox(settings.secret_key))
     app.state.scorer = choose_scorer(settings.allow_stand_in_scorer)
     app.state.store.finish_hooks.append(mark_pending_hook)

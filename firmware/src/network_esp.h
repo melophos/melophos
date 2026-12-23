@@ -2,6 +2,7 @@
 
 #include "hal.h"
 #include "notebus.h"
+#include "profilestore.h"
 #include "publish.h"
 
 namespace melophos {
@@ -19,6 +20,9 @@ class Network {
     void begin(NoteBus &bus, Flash &stateFlash, Flash &outboxFlash);
     // loop thread: dates and batches sessions and clears the saved copy once delivered
     void poll();
+    // loop thread: runs one profile command that came over MQTT if one waits (lib/hubcmd). Returns whether one
+    // was taken. activeChanged says the light mapping must be reloaded
+    bool runProfileCommand(ProfileStore &store, bool *activeChanged);
     void onNote(const NoteEvent &event);
     void setContext(const char *profileId, const char *mode, const StatusInfo &inputs);
     // one provisioning line, for example "wifi HomeNet password". Returns whether it worked

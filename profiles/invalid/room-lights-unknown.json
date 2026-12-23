@@ -1,0 +1,1 @@
+{ "id": "room-lights-unknown", "name": "Room lights with a field the hub does not know", "type": "keyboard", "notes": { "lowest": 36, "highest": 96 }, "geometry": { "white_key_mm": 23.5 }, "leds": { "layout": "per-key" }, "room_lights": { "ddp": true, "address": "192.168.1.50" } }

@@ -23,7 +23,26 @@ class MqttClient {
     virtual void service() = 0;
     // the CONNACK code of the last refused connect (4 or 5 mean the login is wrong or removed), else 0
     virtual int refusal() { return 0; }
+    // asks for the messages on one topic at QoS 0. False when the request could not be sent
+    virtual bool subscribe(const char *) { return false; }
+    // the oldest message that came on the subscribed topic, its payload copied to out. False when none waits or
+    // it does not fit
+    virtual bool pollMessage(uint8_t *, size_t, size_t &) { return false; }
 };
+
+// where the link hands profile commands from the server and finds the hub's replies (lib/hubcmd's Mailbox).
+// Both calls come from the network task
+class CommandChannel {
+   public:
+    virtual ~CommandChannel() {}
+    // false when the command cannot be taken now: it is dropped and the server times it out
+    virtual bool offerCommand(const uint8_t *data, size_t length) = 0;
+    virtual bool takeAck(char *out, size_t cap, size_t &length) = 0;
+};
+
+// the hub's own command and reply topics. 0 when the device id is not valid or the buffer is too small
+size_t commandTopicFor(char *out, size_t cap, const char *deviceId);
+size_t ackTopicFor(char *out, size_t cap, const char *deviceId);
 
 // stores this run's boot number. Called once, when the broker first accepts the hub and before any
 // message is sent. A restart that never reaches the broker therefore writes nothing.
@@ -75,6 +94,9 @@ class MqttLink {
         status_ = info;
     }
     void setBootCommit(BootCommit *c) { commit_ = c; }
+    // with a channel the link subscribes to the hub's command topic on every connect, passes each command on and
+    // publishes the replies at QoS 0, in the same pace as everything else
+    void setCommands(CommandChannel *c) { commands_ = c; }
     void setStatusLock(Lock *l) { statusLock_ = l ? l : &nullLock_; }
     void pump();
     bool connected() { return client_.connected(); }
@@ -127,8 +149,13 @@ class MqttLink {
     bool sentAny_ = false;
     uint32_t lastSendMs_ = 0;  // when the last publish went out, for the pace. Kept across reconnects
     uint8_t payload_[kMaxPayload];
+    CommandChannel *commands_ = nullptr;
 
     bool sendStatus();
+    bool subscribeCommands();
+    void passCommands();
+    // 1 when a reply went out, 0 when none waited and -1 when the publish failed
+    int sendAck();
     bool sendFront();
     void failed();
     void dropInFlight();

@@ -139,6 +139,17 @@ def test_a_profile_id_as_long_as_the_simulator_allows_is_one_the_server_takes(mo
         check(topic.rsplit("/", 1)[1], body)
 
 
+HUB_PROFILE = ROOT / "firmware" / "lib" / "profile" / "profile.h"
+
+
+@pytest.mark.skipif(not HUB_PROFILE.is_file(), reason="firmware/ is not part of this checkout")
+def test_the_simulators_profile_id_limit_is_the_hubs():
+    # the test above claims the simulator stops where the hub does. this reads the hub's limit, limits::kIdMax
+    found = re.search(r"const size_t kIdMax = (\d+);", HUB_PROFILE.read_text())
+    assert found, "kIdMax is no longer in firmware/lib/profile/profile.h: update this test"
+    assert simulator.MAX_PROFILE_ID == int(found.group(1)) == 32
+
+
 def test_a_body_the_server_refuses_is_caught_here():
     # the check itself can fail: an event with no velocity is not a note event. the start is now, so the
     # velocity is the only fault on whatever day this runs

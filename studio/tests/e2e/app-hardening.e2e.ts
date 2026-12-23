@@ -140,8 +140,8 @@ test("the service worker never touches a request to another origin and never cac
   }
 });
 
-test("the keys are big enough to press: white keys 44 px or more, black keys with the widest hit area the shape allows", async ({ page }) => {
-  for (const width of [390, 768, 1440]) {
+test("the keys are big enough to press: white keys 44 px or more, black keys with a hit area 44 px or more", async ({ page }) => {
+  for (const width of [320, 390, 768, 1440]) {
     await page.setViewportSize({ width, height: 900 });
     await open(page, "/practise/twinkle");
     const m = await page.evaluate(() => {
@@ -153,8 +153,8 @@ test("the keys are big enough to press: white keys 44 px or more, black keys wit
     expect(m.whiteW, `${width}px: white key width`).toBeGreaterThanOrEqual(43.9);
     expect(m.hitH, `${width}px: black key hit height`).toBeGreaterThanOrEqual(44);
     expect(m.hitW, `${width}px: black key hit width`).toBeGreaterThan(m.blackW);
-    // the recorded figure: 0.72 of a white key, about 31.7 px at the smallest size
-    expect(m.hitW).toBeGreaterThanOrEqual(31.5);
+    // a whole white key's width, 44 px at the smallest size
+    expect(m.hitW, `${width}px: black key hit width`).toBeGreaterThanOrEqual(43.9);
   }
 });
 

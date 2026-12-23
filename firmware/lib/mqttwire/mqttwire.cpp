@@ -91,50 +91,119 @@ size_t buildPublish(uint8_t *out, size_t cap, const char *topic, const uint8_t *
     return at + length;
 }
 
+namespace {
+
+InboundPacket simple(Inbound type, uint8_t code, uint16_t id) {
+    return InboundPacket{type, code, id, nullptr, 0, nullptr, 0};
+}
+
+}  // namespace
+
+size_t buildSubscribe(uint8_t *out, size_t cap, const char *topic, uint16_t packetId) {
+    size_t tl = topic ? strlen(topic) : 0;
+    if (tl == 0 || tl > 255 || packetId == 0) {
+        return 0;
+    }
+    size_t remaining = 2 + 2 + tl + 1;  // packet id, topic length, topic, requested QoS
+    if (2 + remaining > cap) {          // remaining is under 128 so its length takes one byte
+        return 0;
+    }
+    size_t at = 0;
+    out[at++] = 0x82;  // SUBSCRIBE with the reserved flags 0010 the standard requires
+    out[at++] = (uint8_t)remaining;
+    out[at++] = (uint8_t)(packetId >> 8);
+    out[at++] = (uint8_t)packetId;
+    out[at++] = 0;
+    out[at++] = (uint8_t)tl;
+    memcpy(out + at, topic, tl);
+    at += tl;
+    out[at++] = 0;  // QoS 0: a command that is lost times out at the server and the person can send it again
+    return at;
+}
+
+InboundPacket InboundParser::finish() {
+    uint8_t type = buf_[0];
+    const uint8_t *body = buf_ + 1 + lengthBytes_;
+    size_t n = remaining_;
+    count_ = 0;
+    need_ = 0;
+    lengthBytes_ = 0;
+    remaining_ = 0;
+    if (type == 0x20 && n == 2) {
+        if (body[0] > 1) {
+            return fault();
+        }
+        return simple(Inbound::ConnAck, body[1], 0);
+    }
+    if (type == 0x40 && n == 2) {
+        return simple(Inbound::PubAck, 0, (uint16_t)((body[0] << 8) | body[1]));
+    }
+    if (type == 0xD0 && n == 0) {
+        return simple(Inbound::PingResp, 0, 0);
+    }
+    if (type == 0x90 && n == 3) {
+        if (body[2] != 0x00 && body[2] != 0x80) {
+            return fault();  // the hub asked for QoS 0 so nothing else may be granted
+        }
+        return simple(Inbound::SubAck, body[2], (uint16_t)((body[0] << 8) | body[1]));
+    }
+    if (type == 0x30 && n >= 2) {
+        size_t tl = ((size_t)body[0] << 8) | body[1];
+        if (tl == 0 || 2 + tl > n) {
+            return fault();
+        }
+        return InboundPacket{Inbound::Publish, 0, 0, body + 2, tl, body + 2 + tl, n - 2 - tl};
+    }
+    return fault();  // a wrong length for the type
+}
+
 InboundPacket InboundParser::feed(uint8_t b) {
-    InboundPacket none{Inbound::None, 0, 0};
+    InboundPacket none = simple(Inbound::None, 0, 0);
     if (bad_) {
-        return InboundPacket{Inbound::Bad, 0, 0};
+        return simple(Inbound::Bad, 0, 0);
     }
     if (count_ == 0) {
-        // the packets a hub may receive: CONNACK, PUBACK and PINGRESP, all tiny
+        // the packets a hub may receive. A PUBLISH must be QoS 0 with no dup or retain flag: the hub subscribed at
+        // QoS 0 and only the server may publish to its topic, never retained
         switch (b) {
             case 0x20:
-                need_ = 4;
-                break;
             case 0x40:
-                need_ = 4;
-                break;
+            case 0x90:
             case 0xD0:
-                need_ = 2;
+            case 0x30:
                 break;
             default:
-                bad_ = true;
-                return InboundPacket{Inbound::Bad, 0, 0};
+                return fault();
         }
         buf_[count_++] = b;
         return none;
     }
     buf_[count_++] = b;
+    if (need_ == 0) {
+        // still reading the remaining length, 7 bits a byte, low group first
+        remaining_ |= (size_t)(b & 0x7F) << (7 * lengthBytes_);
+        lengthBytes_++;
+        if (b & 0x80) {
+            if (lengthBytes_ == 4) {
+                return fault();
+            }
+            return none;
+        }
+        if (remaining_ > kInboundPublishMax) {
+            return fault();  // larger than anything the hub takes
+        }
+        // every packet but a PUBLISH has one length so a wrong one is a fault at once, not a wait for bytes
+        uint8_t type = buf_[0];
+        if (((type == 0x20 || type == 0x40) && remaining_ != 2) || (type == 0x90 && remaining_ != 3) ||
+            (type == 0xD0 && remaining_ != 0)) {
+            return fault();
+        }
+        need_ = 1 + lengthBytes_ + remaining_;
+    }
     if (count_ < need_) {
         return none;
     }
-    uint8_t type = buf_[0];
-    count_ = 0;
-    if (type == 0x20 && buf_[1] == 2) {
-        if (buf_[2] > 1) {
-            return InboundPacket{Inbound::Bad, 0, 0};
-        }
-        return InboundPacket{Inbound::ConnAck, buf_[3], 0};
-    }
-    if (type == 0x40 && buf_[1] == 2) {
-        return InboundPacket{Inbound::PubAck, 0, (uint16_t)((buf_[2] << 8) | buf_[3])};
-    }
-    if (type == 0xD0 && buf_[1] == 0) {
-        return InboundPacket{Inbound::PingResp, 0, 0};
-    }
-    bad_ = true;  // a wrong length for the type
-    return InboundPacket{Inbound::Bad, 0, 0};
+    return finish();
 }
 
 bool MqttWireClient::send(const uint8_t *data, size_t n) {
@@ -150,6 +219,11 @@ void MqttWireClient::drop() {
     transport_.close();
     parser_.reset();
     up_ = false;
+    subscribed_ = false;
+    subscribeId_ = 0;
+    topic_[0] = '\0';
+    inboxFull_ = false;
+    inboxLength_ = 0;
     pingOutstanding_ = false;
     ackCount_ = 0;
 }
@@ -210,17 +284,47 @@ bool MqttWireClient::connect() {
     return false;
 }
 
+uint16_t MqttWireClient::takeId() {
+    uint16_t id = nextId_++;
+    if (nextId_ == 0) {
+        nextId_ = 1;  // 0 is not a valid packet id
+    }
+    return id;
+}
+
+bool MqttWireClient::subscribe(const char *topic) {
+    if (!connected() || topic == nullptr || strlen(topic) >= sizeof topic_) {
+        return false;
+    }
+    uint16_t id = takeId();
+    size_t n = buildSubscribe(packet_, sizeof packet_, topic, id);
+    if (n == 0 || !send(packet_, n)) {
+        return false;
+    }
+    strcpy(topic_, topic);
+    subscribeId_ = id;
+    subscribed_ = false;
+    return true;
+}
+
+bool MqttWireClient::pollMessage(uint8_t *out, size_t cap, size_t &length) {
+    if (!inboxFull_) {
+        return false;
+    }
+    inboxFull_ = false;
+    if (inboxLength_ > cap) {
+        return false;  // too big for the caller: dropped, the server times it out
+    }
+    memcpy(out, inbox_, inboxLength_);
+    length = inboxLength_;
+    return true;
+}
+
 int MqttWireClient::publish(const char *topic, const uint8_t *payload, size_t length, bool qos1) {
     if (!connected()) {
         return -1;
     }
-    uint16_t id = 0;
-    if (qos1) {
-        id = nextId_++;
-        if (nextId_ == 0) {
-            nextId_ = 1;  // 0 is not a valid packet id
-        }
-    }
+    uint16_t id = qos1 ? takeId() : 0;
     size_t n = buildPublish(packet_, sizeof packet_, topic, payload, length, qos1, id, false);
     if (n == 0) {
         return -1;
@@ -249,6 +353,27 @@ void MqttWireClient::handle(const InboundPacket &p) {
             break;
         case Inbound::PingResp:
             pingOutstanding_ = false;
+            break;
+        case Inbound::SubAck:
+            if (subscribeId_ == 0 || p.id != subscribeId_) {
+                drop();  // a SUBACK for nothing the hub asked
+                break;
+            }
+            // a refusal (0x80) leaves the hub publishing as before, only without commands
+            subscribed_ = p.code == 0x00;
+            subscribeId_ = 0;
+            break;
+        case Inbound::Publish:
+            // only the topic the hub asked for. The broker sends nothing else so anything else is a fault
+            if (!subscribed_ || p.topicLength != strlen(topic_) || memcmp(p.topic, topic_, p.topicLength) != 0) {
+                drop();
+                break;
+            }
+            if (!inboxFull_) {
+                memcpy(inbox_, p.payload, p.payloadLength);
+                inboxLength_ = p.payloadLength;
+                inboxFull_ = true;
+            }
             break;
         case Inbound::Bad:
         case Inbound::ConnAck:  // a second CONNACK is a fault too

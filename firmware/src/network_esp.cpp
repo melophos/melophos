@@ -16,6 +16,7 @@
 #include "clockguard.h"
 #include "kv_nvs.h"
 #include "melophos_config.h"
+#include "hubcmd.h"
 #include "mqttwire.h"
 #include "netctl.h"
 #include "outbox.h"
@@ -69,6 +70,9 @@ void sayTime(const char *line);
 OfflineQueue &queue = *new OfflineQueue();  // about 40 kB: on the heap, since static data of that size does not fit the classic ESP32
 MutexLock queueLock;
 MutexLock statusLock;
+// profile commands from the household server: taken by the network task, run on the main loop that owns the store
+MutexLock commandLock;
+hubcmd::Mailbox commandBox(&commandLock);
 SessionPublisher *publisher = nullptr;
 ClockSync *clockSync = nullptr;
 void sayTime(const char *line) {
@@ -111,6 +115,7 @@ class EspPlatform : public NetPlatform {
         wire_ = new MqttWireClient(appClock, transport, config_);
         link_ = new MqttLink(appClock, *wire_, queue, wall, id_, boot);
         link_->setBootCommit(commit);
+        link_->setCommands(&commandBox);
         return link_;
     }
     void closeLink(MqttLink *link) override {
@@ -185,6 +190,12 @@ void Network::begin(NoteBus &bus, Flash &stateFlash, Flash &outboxFlash) {
     }
     delete saved;
     xTaskCreate(networkTask, "network", 10240, nullptr, 1, nullptr);
+}
+
+bool Network::runProfileCommand(ProfileStore &store, bool *activeChanged) {
+    static hubcmd::Runner runner(store, commandBox);
+    // the believed time: 0 until the clock is trusted so an expiry is never checked against a guess
+    return runner.runOne(wall.holding() ? 0 : wall.datingSeconds(), activeChanged);
 }
 
 void Network::poll() {

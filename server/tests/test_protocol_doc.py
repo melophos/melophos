@@ -159,3 +159,14 @@ def test_the_firmware_rule_in_the_document_is_the_models():
     assert any(getattr(m, "pattern", None) == FIRMWARE_PATTERN for m in field.metadata)
     assert any(getattr(m, "max_length", None) == 32 for m in field.metadata)
     assert "| `firmware` | string | 1 to 32 printable ASCII characters (space to `~`)" in DOC.read_text()
+
+
+NETCTL = Path(__file__).resolve().parents[2] / "firmware" / "lib" / "netctl" / "netctl.cpp"
+
+
+@pytest.mark.skipif(not NETCTL.is_file(), reason="firmware/ is not part of this checkout")
+def test_the_hubs_broker_refusal_line_is_the_one_the_document_quotes():
+    # a hub owner searches the document for the line the serial port shows. The two must not drift apart
+    said = re.search(r'say\("(mqtt: the broker refused[^"]*)"\)', NETCTL.read_text())
+    assert said is not None
+    assert f"`{said.group(1)}`" in DOC.read_text()

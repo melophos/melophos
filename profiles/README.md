@@ -34,6 +34,7 @@ Every profile validates against [`schema.json`](schema.json) (JSON Schema 2020-1
 | `leds.offset` | all | LEDs to skip before the first key or fret, 0 to 32 |
 | `leds.reversed` | all | `true` when the data line enters from the high end |
 | `leds.serpentine` | grid | `true` when every second string's row runs the other way |
+| `room_lights.ddp` | all | `true` to have the hub send this profile's notes to the room controller over DDP, once the hub has the controller's address. Off when left out. See [firmware/docs/room-lights.md](../firmware/docs/room-lights.md) |
 
 A keyboard uses `per-key` or `strip` and never has `strings`, `frets` or `serpentine`. A fretboard uses `grid` and never has `notes` or `geometry`. The grid starts after the offset at fret 1 of the lowest string, runs along that string to the last fret and then along the next string. An open string has no LED.
 

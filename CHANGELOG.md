@@ -6,12 +6,29 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-23
+
+Everything here is checked by host tests, a test database and broker, fakes and browser tests. Nothing in it has run on a real hub, light bar, controller or keyboard yet.
+
+### Added
+
+- Profile commands over MQTT (issue 189, ADR 13): `POST /api/v1/devices/{id}/profile-commands` relays list, switch, put and remove to a hub through the household server and `GET .../profile-commands/{command_id}` shows the hub's reply. Only the server may publish to a hub's command topic. Each command has an id the hub runs once and a 30 second expiry. The hub subscribes to its own topic and answers on `melophos/<device_id>/ack` with the serial port's own reply. The Studio does not use it yet.
+- A profile can turn on the hub's own room light stream over DDP with `"room_lights": {"ddp": true}` (issue 188, ADR 12). It is off by default and `docs/protocol.md` has a Room lights section.
+- ADR 11 decides how the update signing key is rotated (issue 187): two key slots, a signed key-change manifest with an expiry and a rising version and updates fetched only from the household server. It is a design only.
+- A release test holds the engine image's Rust compiler to `core/rust-toolchain.toml` and a client contract test holds the simulator's profile id limit to the hub's.
+
 ### Changed
 
+- The engine and server images build with Rust 1.99.1, the version the toolchain file pins. Dependabot leaves those images' Rust minor and patch versions alone.
+- The server's dev extra uses `httpx2` and the test client no longer warns that its `httpx` use is deprecated.
+- The room route's limit on tracked lookups has a name that says what it counts.
 - Server dependencies are locked to versions published up to 22 December 2026, which brings cryptography 51. The firmware tools pin moves with it.
 
 ### Fixed
 
+- The black keys on the Studio's on-screen keyboards take a press 44 px wide at 320 px, up from 31.7 px.
+- The public hub bill of materials draft names the parts the design fits: the H11L1, the 6 A fuse, the SJ1-3523N jacks, JST VH connectors, B3U-1000P switches and the LED data resistors.
+- The hub's broker refusal line and `docs/protocol.md` say the same words and the board checklist in `firmware/docs/mqtt.md` is numbered in order. The server test README lists every test file.
 - The hub bill of materials lists the level shifter fitted on the board, a 74HCT125 in SOIC-14, in line with the firmware docs (issue 190).
 
 ## [0.2.0] - 2026-12-22

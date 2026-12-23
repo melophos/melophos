@@ -14,6 +14,9 @@ from .schemas import MAX_PROFILE_ID, PROFILE_ID_PATTERN, NoteEvent, bounded_star
 
 TOPIC_ROOT = "melophos"
 KINDS = {"notes", "session", "status"}
+# a hub's reply to a relayed profile command (app/commands.py). It carries no (boot, seq): the command id is what
+# makes a reply count once
+ACK_KIND = "ack"
 MAX_TOPIC_LENGTH = 128
 DEVICE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{2,63}$")
 
@@ -36,14 +39,15 @@ class Topic:
 
 
 def parse_topic(topic: str) -> Topic | None:
-    """Split `melophos/<device_id>/<kind>`. Device ids are untrusted, so wildcards and odd characters are refused."""
+    """Split `melophos/<device_id>/<kind>`, where kind is one of KINDS or ACK_KIND. Device ids are untrusted, so
+    wildcards and odd characters are refused."""
     if len(topic) > MAX_TOPIC_LENGTH:
         return None
     parts = topic.split("/")
     if len(parts) != 3 or parts[0] != TOPIC_ROOT:
         return None
     device_id, kind = parts[1], parts[2]
-    if not DEVICE_ID_RE.match(device_id) or kind not in KINDS:
+    if not DEVICE_ID_RE.match(device_id) or (kind not in KINDS and kind != ACK_KIND):
         return None
     return Topic(device_id=device_id, kind=kind)
 

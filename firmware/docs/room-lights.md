@@ -1,6 +1,15 @@
 # Room lights over DDP
 
-The hub can light a room controller such as WLED straight from the notes it reads, over DDP (the [Distributed Display Protocol](http://www.3waylabs.com/ddp/)) on UDP port 4048. Status: the packet encoder, the frame sender, the refresh that keeps a held note lit and the colour mapping are in [`lib/ddp`](../lib/ddp) and tested on the host. It is off by default. Nothing in the hub's main loop calls it yet. The UDP socket is board glue that is not written, as is the setting that turns it on. Awaits a board and a controller.
+The hub can light a room controller such as WLED straight from the notes it reads, over DDP (the [Distributed Display Protocol](http://www.3waylabs.com/ddp/)) on UDP port 4048. This is how room lights reach 50 ms ([ADR 12](../../docs/decisions.md#adr-12-the-hub-sends-the-room-light-stream)): the hub reads every note first, while the server gets notes in 250 ms batches. Status: the packet encoder, the frame sender, the refresh that keeps a held note lit, the colour mapping and the rule that turns the stream on are in [`lib/ddp`](../lib/ddp) and tested on the host. It is off by default. Nothing in the hub's main loop calls it yet. The UDP socket and the controller address setting are board glue that is not written. Awaits a board and a controller.
+
+## Turning it on
+
+Two things must both be true, checked by `followRoomLights` in `lib/ddp`:
+
+1. The active profile asks for it with `"room_lights": {"ddp": true}` ([profiles/README.md](../../profiles/README.md)). A profile without the field, with `false` or with an empty object keeps the stream off. The setting is kept in flash in bit 2 of the profile's flags byte. A profile saved by an older build reads back with the stream off.
+2. The owner has given the hub the controller's address. A profile copied from another home therefore never sends to an address on its own.
+
+The board glue calls `followRoomLights` at start-up, after every profile change and when the address is set or cleared. A switch to a profile without the setting stops the stream at once. `test_ddp` covers the rule and a profile turning it on and off. `test_profile` covers reading the field, keeping it in flash and an old record. The server's WLED integration ([docs/integrations.md](../../docs/integrations.md#wled)) should not drive the same controller while the hub streams to it.
 
 ## Packets
 
@@ -66,7 +75,7 @@ Nothing calls the refresher yet. The render loop, once it is written, must:
 
 The UDP send, the setting and the main loop wiring (which notes make a frame, the calls to `show()` and `tick()`) are not written, so nothing here has reached a controller. Bring-up checklist:
 
-1. Write the board's UDP send (`DatagramPort`) and the setting that turns the sender on and gives the controller's address. Check that nothing is sent while it is off.
+1. Write the board's UDP send (`DatagramPort`) and the setting that gives the controller's address. Call `followRoomLights` at start-up, after a profile change and when the address changes. Check that nothing is sent while the profile does not ask for it or no address is set.
 2. Send a 481 light frame to a WLED with at least 481 lights. Check in a packet capture that it goes out as two packets, offsets 0 and 1 440, with push only on the second. Check that the whole strip changes at once.
 3. Play one note over JSON and then over DDP, with "Force max brightness" off and then on. Check that turning it on removes the second scaling.
 4. Compare the six colours with a channel at 127 over both paths, with realtime gamma correction disabled and then enabled. Record which settings make the two paths match on the controller.

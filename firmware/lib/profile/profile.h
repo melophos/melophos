@@ -43,6 +43,9 @@ struct Profile {
     uint8_t stringCount;
     uint8_t strings[limits::kMaxStrings];
     uint8_t frets;
+    // room_lights.ddp: the hub sends this profile's notes to the room controller over DDP (lib/ddp). Off unless the
+    // profile asks. A profile written before the field existed keeps the stream off
+    bool roomLightsDdp;
 };
 
 struct ProfileResult {

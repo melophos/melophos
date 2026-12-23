@@ -44,7 +44,7 @@ At those limits saves wear a profile's two sectors in about 139 days: 1440 a day
 
 ## Asking the hub
 
-The Studio sends one command per message. Until the transport lands the same commands work as lines on the serial port with the prefix `profile`.
+The Studio sends one command per message. The same commands work as lines on the serial port with the prefix `profile` and through the household server over MQTT, which wraps each one with an id and an expiry ([protocol.md](../../docs/protocol.md#profile-commands)). Both paths run the same handler with the same limits.
 
 | Command | Reply |
 | --- | --- |
@@ -63,7 +63,7 @@ profile switch piano-61
 
 ## Checks on the host
 
-`pio test -e native -f test_profile` covers the shipped profiles, every file in [`profiles/invalid/`](../../profiles/invalid/) (96 today) refused with the message [`expected.tsv`](../../profiles/invalid/expected.tsv) gives for it, nested values, hostile JSON, every truncation of a good document, the limits, a power cut at every step of a save and a switch and a remove, the rate limits, the cached active profile (no flash read once started) and the Studio commands. `python profiles/check_profiles.py` checks that each of those files fails the schema for exactly the reasons the same file gives, apart from 12 of them: the 9 that only the hub refuses must pass the schema and the 3 that are not JSON never reach it. `pio test -e native -f test_jsonlite` covers the reader's own rules. `pio test -e native -f test_fretmap` covers the fret mapping and `-f test_console` the serial commands.
+`pio test -e native -f test_profile` covers the shipped profiles, every file in [`profiles/invalid/`](../../profiles/invalid/) (98 today) refused with the message [`expected.tsv`](../../profiles/invalid/expected.tsv) gives for it, nested values, hostile JSON, every truncation of a good document, the limits, a power cut at every step of a save and a switch and a remove, the rate limits, the cached active profile (no flash read once started) and the Studio commands. `python profiles/check_profiles.py` checks that each of those files fails the schema for exactly the reasons the same file gives, apart from 12 of them: the 9 that only the hub refuses must pass the schema and the 3 that are not JSON never reach it. `pio test -e native -f test_jsonlite` covers the reader's own rules. `pio test -e native -f test_fretmap` covers the fret mapping and `-f test_console` the serial commands.
 
 `pio test -e native -f test_store` covers the save burst and its refill, the switch limit, refusals that leave the limits alone, the 49.7 day wrap of the millisecond counter (a quiet spell of a whole wrap included), a remove whose pointer clear fails, a pointer to a profile that cannot be read, the eighth profile kept active across a restart, a day of switches with removes and the profile the status and the list name (read from memory with no flash read). It also covers a damaged pointer log started again and a profile whose last save this build refuses (not listed or switched to, put again or removed), each with a power cut at every step.
 

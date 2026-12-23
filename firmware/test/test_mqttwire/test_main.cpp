@@ -115,7 +115,7 @@ void test_publish_refuses_what_it_cannot_send() {
 }
 
 static InboundPacket feedAll(InboundParser &p, std::vector<uint8_t> bytes) {
-    InboundPacket last{Inbound::None, 0, 0};
+    InboundPacket last{Inbound::None, 0, 0, nullptr, 0, nullptr, 0};
     for (uint8_t b : bytes) {
         last = p.feed(b);
         if (last.type != Inbound::None) {
@@ -136,8 +136,9 @@ void test_inbound_packets_are_parsed_and_everything_else_is_a_fault() {
     TEST_ASSERT_TRUE(a.type == Inbound::PubAck && a.id == 0x1234);
     a = feedAll(p, {0xD0, 0x00});
     TEST_ASSERT_TRUE(a.type == Inbound::PingResp);
-    // a hub never subscribes, so a PUBLISH, a SUBACK or a CONNACK with a reserved flag is a fault
-    for (uint8_t t : {0x30, 0x32, 0x90, 0xB0, 0x50, 0x60, 0x70, 0xE0, 0x00, 0xFF}) {
+    // a hub subscribes at QoS 0 only so a QoS 1 or retained or repeated PUBLISH is a fault, as is anything a
+    // client never receives
+    for (uint8_t t : {0x31, 0x32, 0x34, 0x38, 0x91, 0xB0, 0x50, 0x60, 0x70, 0xE0, 0x00, 0xFF}) {
         InboundParser q;
         TEST_ASSERT_TRUE(q.feed(t).type == Inbound::Bad);
         TEST_ASSERT_TRUE(q.feed(0).type == Inbound::Bad);  // and it stays a fault
@@ -261,6 +262,13 @@ void test_broker_faults_drop_the_connection() {
     {
         Rig r;
         r.client.connect();
+        r.tr.fromBroker.insert(r.tr.fromBroker.end(), {0x90, 0x03, 0, 1, 0});  // a SUBACK for nothing asked
+        r.client.service();
+        TEST_ASSERT_FALSE(r.client.connected());
+    }
+    {
+        Rig r;
+        r.client.connect();
         r.tr.fromBroker.insert(r.tr.fromBroker.end(), {0x20, 0x02, 0x00, 0x00});  // a second CONNACK
         r.client.service();
         TEST_ASSERT_FALSE(r.client.connected());
@@ -329,6 +337,143 @@ void test_link_over_the_wire_delivers_a_session_and_resends_after_a_lost_ack() {
     TEST_ASSERT_TRUE(b.find(a.substr(body, 200)) != std::string::npos);
 }
 
+static std::vector<uint8_t> publishPacket(const std::string &topic, const std::string &body) {
+    std::vector<uint8_t> out(10 + topic.size() + body.size());
+    size_t n = buildPublish(out.data(), out.size(), topic.c_str(), (const uint8_t *)body.data(), body.size(), false, 0,
+                            false);
+    out.resize(n);
+    return out;
+}
+
+void test_subscribe_packet_is_one_topic_at_qos_0() {
+    uint8_t out[64];
+    size_t n = buildSubscribe(out, sizeof out, "a/b", 0x0102);
+    const uint8_t want[] = {0x82, 0x08, 0x01, 0x02, 0x00, 0x03, 'a', '/', 'b', 0x00};
+    TEST_ASSERT_EQUAL(sizeof want, n);
+    TEST_ASSERT_EQUAL_UINT8_ARRAY(want, out, n);
+    TEST_ASSERT_EQUAL(0, (int)buildSubscribe(out, sizeof out, "a/b", 0));  // 0 is not a packet id
+    TEST_ASSERT_EQUAL(0, (int)buildSubscribe(out, sizeof out, "", 1));
+    TEST_ASSERT_EQUAL(0, (int)buildSubscribe(out, sizeof out, nullptr, 1));
+    TEST_ASSERT_EQUAL(0, (int)buildSubscribe(out, 9, "a/b", 1));  // one byte short
+}
+
+void test_suback_and_qos_0_publish_are_parsed() {
+    InboundParser p;
+    InboundPacket a = feedAll(p, {0x90, 0x03, 0x00, 0x07, 0x00});
+    TEST_ASSERT_TRUE(a.type == Inbound::SubAck && a.id == 7 && a.code == 0);
+    a = feedAll(p, {0x90, 0x03, 0x00, 0x08, 0x80});
+    TEST_ASSERT_TRUE(a.type == Inbound::SubAck && a.code == 0x80);  // refused
+    InboundParser q;
+    TEST_ASSERT_TRUE(feedAll(q, {0x90, 0x03, 0x00, 0x08, 0x01}).type == Inbound::Bad);  // QoS 1 was never asked
+    InboundParser r;
+    TEST_ASSERT_TRUE(feedAll(r, {0x90, 0x02, 0x00, 0x08}).type == Inbound::Bad);
+
+    std::string body(1100, 'x');  // the length takes two bytes
+    InboundParser s;
+    a = feedAll(s, publishPacket("melophos/hub-abc/cmd/profile", body));
+    TEST_ASSERT_TRUE(a.type == Inbound::Publish);
+    TEST_ASSERT_EQUAL(28, (int)a.topicLength);
+    TEST_ASSERT_EQUAL_MEMORY("melophos/hub-abc/cmd/profile", a.topic, 28);
+    TEST_ASSERT_EQUAL(1100, (int)a.payloadLength);
+    TEST_ASSERT_EQUAL_MEMORY(body.data(), a.payload, 1100);
+    a = feedAll(s, publishPacket("t", ""));  // the parser goes on after a long packet
+    TEST_ASSERT_TRUE(a.type == Inbound::Publish && a.payloadLength == 0);
+
+    InboundParser big;  // one byte over what a hub takes
+    std::string over(kInboundPublishMax - 2 - 1 + 1, 'x');
+    TEST_ASSERT_TRUE(feedAll(big, publishPacket("t", over)).type == Inbound::Bad);
+    InboundParser fits;
+    std::string most(kInboundPublishMax - 2 - 1, 'x');
+    TEST_ASSERT_TRUE(feedAll(fits, publishPacket("t", most)).type == Inbound::Publish);
+    InboundParser longLength;  // a five byte remaining length is not MQTT
+    TEST_ASSERT_TRUE(feedAll(longLength, {0x30, 0xFF, 0xFF, 0xFF, 0xFF}).type == Inbound::Bad);
+    InboundParser shortTopic;  // a topic longer than the packet
+    TEST_ASSERT_TRUE(feedAll(shortTopic, {0x30, 0x03, 0x00, 0x05, 'a'}).type == Inbound::Bad);
+    InboundParser noTopic;
+    TEST_ASSERT_TRUE(feedAll(noTopic, {0x30, 0x03, 0x00, 0x00, 'a'}).type == Inbound::Bad);
+}
+
+void test_the_client_subscribes_and_keeps_one_command_until_it_is_taken() {
+    Rig r;
+    TEST_ASSERT_FALSE(r.client.subscribe("melophos/hub-abc/cmd/profile"));  // not connected
+    r.client.connect();
+    r.tr.toBroker.clear();
+    TEST_ASSERT_TRUE(r.client.subscribe("melophos/hub-abc/cmd/profile"));
+    TEST_ASSERT_EQUAL(0x82, r.tr.toBroker[0]);
+    uint16_t id = (uint16_t)((r.tr.toBroker[2] << 8) | r.tr.toBroker[3]);
+    TEST_ASSERT_FALSE(r.client.subscribed());
+    r.tr.fromBroker.insert(r.tr.fromBroker.end(), {0x90, 0x03, (uint8_t)(id >> 8), (uint8_t)id, 0x00});
+    r.client.service();
+    TEST_ASSERT_TRUE(r.client.connected());
+    TEST_ASSERT_TRUE(r.client.subscribed());
+
+    auto first = publishPacket("melophos/hub-abc/cmd/profile", "first");
+    auto second = publishPacket("melophos/hub-abc/cmd/profile", "second");
+    r.tr.fromBroker.insert(r.tr.fromBroker.end(), first.begin(), first.end());
+    r.tr.fromBroker.insert(r.tr.fromBroker.end(), second.begin(), second.end());
+    r.client.service();
+    TEST_ASSERT_TRUE(r.client.connected());
+    uint8_t out[64];
+    size_t n = 0;
+    TEST_ASSERT_TRUE(r.client.pollMessage(out, sizeof out, n));
+    TEST_ASSERT_EQUAL(5, (int)n);
+    TEST_ASSERT_EQUAL_MEMORY("first", out, 5);
+    TEST_ASSERT_FALSE(r.client.pollMessage(out, sizeof out, n));  // the second came while the first waited
+
+    auto third = publishPacket("melophos/hub-abc/cmd/profile", "third");
+    r.tr.fromBroker.insert(r.tr.fromBroker.end(), third.begin(), third.end());
+    r.client.service();
+    TEST_ASSERT_FALSE(r.client.pollMessage(out, 3, n));  // too big for the caller: dropped
+    TEST_ASSERT_FALSE(r.client.pollMessage(out, sizeof out, n));
+
+    // a reconnect starts with no subscription: the link asks again
+    r.client.connect();
+    TEST_ASSERT_FALSE(r.client.subscribed());
+    auto stray = publishPacket("melophos/hub-abc/cmd/profile", "x");
+    r.tr.fromBroker.insert(r.tr.fromBroker.end(), stray.begin(), stray.end());
+    r.client.service();
+    TEST_ASSERT_FALSE(r.client.connected());
+}
+
+void test_a_publish_on_another_topic_or_a_refused_subscription() {
+    {
+        Rig r;
+        r.client.connect();
+        r.tr.toBroker.clear();
+        r.client.subscribe("melophos/hub-abc/cmd/profile");
+        uint16_t id = (uint16_t)((r.tr.toBroker[2] << 8) | r.tr.toBroker[3]);
+        r.tr.fromBroker.insert(r.tr.fromBroker.end(), {0x90, 0x03, (uint8_t)(id >> 8), (uint8_t)id, 0x00});
+        auto other = publishPacket("melophos/hub-xyz/cmd/profile", "x");
+        r.tr.fromBroker.insert(r.tr.fromBroker.end(), other.begin(), other.end());
+        r.client.service();
+        TEST_ASSERT_FALSE(r.client.connected());  // the broker would never send another hub's topic
+    }
+    {
+        Rig r;
+        r.client.connect();
+        r.tr.toBroker.clear();
+        r.client.subscribe("melophos/hub-abc/cmd/profile");
+        uint16_t id = (uint16_t)((r.tr.toBroker[2] << 8) | r.tr.toBroker[3]);
+        r.tr.fromBroker.insert(r.tr.fromBroker.end(), {0x90, 0x03, (uint8_t)(id >> 8), (uint8_t)id, 0x80});
+        r.client.service();
+        TEST_ASSERT_TRUE(r.client.connected());  // refused: the hub goes on publishing without commands
+        TEST_ASSERT_FALSE(r.client.subscribed());
+        const uint8_t body[1] = {1};
+        TEST_ASSERT_TRUE(r.client.publish("melophos/hub-abc/status", body, 1, false) >= 0);
+    }
+    {
+        Rig r;
+        r.client.connect();
+        r.tr.toBroker.clear();
+        r.client.subscribe("melophos/hub-abc/cmd/profile");
+        uint16_t id = (uint16_t)((r.tr.toBroker[2] << 8) | r.tr.toBroker[3]);
+        uint16_t wrong = (uint16_t)(id + 1);
+        r.tr.fromBroker.insert(r.tr.fromBroker.end(), {0x90, 0x03, (uint8_t)(wrong >> 8), (uint8_t)wrong, 0x00});
+        r.client.service();
+        TEST_ASSERT_FALSE(r.client.connected());  // a SUBACK for another packet id
+    }
+}
+
 int main() {
     UNITY_BEGIN();
     RUN_TEST(test_connect_packet_is_exactly_the_mqtt_311_layout);
@@ -344,5 +489,9 @@ int main() {
     RUN_TEST(test_broker_faults_drop_the_connection);
     RUN_TEST(test_disconnect_says_goodbye);
     RUN_TEST(test_link_over_the_wire_delivers_a_session_and_resends_after_a_lost_ack);
+    RUN_TEST(test_subscribe_packet_is_one_topic_at_qos_0);
+    RUN_TEST(test_suback_and_qos_0_publish_are_parsed);
+    RUN_TEST(test_the_client_subscribes_and_keeps_one_command_until_it_is_taken);
+    RUN_TEST(test_a_publish_on_another_topic_or_a_refused_subscription);
     return UNITY_END();
 }

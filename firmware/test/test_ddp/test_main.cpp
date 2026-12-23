@@ -10,10 +10,12 @@
 
 #include <algorithm>
 #include <atomic>
+#include <string>
 #include <thread>
 #include <vector>
 
 #include "ddp.h"
+#include "profile.h"
 
 using namespace melophos;
 
@@ -656,6 +658,44 @@ void test_a_note_fills_the_frame_and_note_off_clears_it() {
     TEST_ASSERT_EQUAL_UINT8(0, rgb[2]);
 }
 
+// the stream follows the active profile's room_lights.ddp and the controller address, both needed
+void test_room_lights_run_only_when_the_profile_asks_and_a_controller_is_set() {
+    FakePort port;
+    DdpSender sender(port);
+    const uint8_t frame[3] = {255, 0, 0};
+    TEST_ASSERT_FALSE(followRoomLights(sender, true, false));  // the profile asks, no address yet
+    TEST_ASSERT_FALSE(sender.sendFrame(frame, 3));
+    TEST_ASSERT_FALSE(followRoomLights(sender, false, true));  // an address, the profile does not ask
+    TEST_ASSERT_FALSE(sender.sendFrame(frame, 3));
+    TEST_ASSERT_EQUAL(0, (int)port.sent.size());
+    TEST_ASSERT_TRUE(followRoomLights(sender, true, true));
+    TEST_ASSERT_TRUE(sender.sendFrame(frame, 3));
+    TEST_ASSERT_EQUAL(1, (int)port.sent.size());
+    // a switch to a profile without the setting stops the stream at once
+    TEST_ASSERT_FALSE(followRoomLights(sender, false, true));
+    TEST_ASSERT_FALSE(sender.sendFrame(frame, 3));
+    TEST_ASSERT_EQUAL(1, (int)port.sent.size());
+}
+
+void test_a_profile_turns_the_stream_on_through_room_lights_ddp() {
+    const char *keys = "{\"id\":\"lit\",\"name\":\"Lit room\",\"type\":\"keyboard\",\"notes\":{\"lowest\":36,\"highest\":96},"
+                       "\"geometry\":{\"white_key_mm\":23.5},\"leds\":{\"layout\":\"per-key\"}";
+    std::string on = std::string(keys) + ",\"room_lights\":{\"ddp\":true}}";
+    std::string off = std::string(keys) + ",\"room_lights\":{\"ddp\":false}}";
+    std::string absent = std::string(keys) + "}";
+    Profile p;
+    FakePort port;
+    DdpSender sender(port);
+    TEST_ASSERT_TRUE(parseProfile(on.c_str(), on.size(), p).ok);
+    TEST_ASSERT_TRUE(followRoomLights(sender, p.roomLightsDdp, true));
+    TEST_ASSERT_TRUE(parseProfile(off.c_str(), off.size(), p).ok);
+    TEST_ASSERT_FALSE(followRoomLights(sender, p.roomLightsDdp, true));
+    TEST_ASSERT_TRUE(parseProfile(absent.c_str(), absent.size(), p).ok);
+    TEST_ASSERT_FALSE(followRoomLights(sender, p.roomLightsDdp, true));
+    // the built-in piano-88 has no room lights
+    TEST_ASSERT_FALSE(followRoomLights(sender, defaultProfile().roomLightsDdp, true));
+}
+
 int main() {
     UNITY_BEGIN();
     RUN_TEST(test_one_packet_is_byte_exact);
@@ -687,5 +727,7 @@ int main() {
     RUN_TEST(test_scaling_rounds_to_the_nearest_step);
     RUN_TEST(test_every_value_at_every_brightness_rounds_to_the_nearest_step_on_every_channel);
     RUN_TEST(test_a_note_fills_the_frame_and_note_off_clears_it);
+    RUN_TEST(test_room_lights_run_only_when_the_profile_asks_and_a_controller_is_set);
+    RUN_TEST(test_a_profile_turns_the_stream_on_through_room_lights_ddp);
     return UNITY_END();
 }

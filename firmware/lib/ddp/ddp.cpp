@@ -135,4 +135,10 @@ void fillNoteFrame(uint8_t *rgb, size_t lights, uint8_t note, uint8_t velocity) 
     }
 }
 
+bool followRoomLights(DdpSender &sender, bool profileAsks, bool controllerSet) {
+    bool on = profileAsks && controllerSet;
+    sender.setEnabled(on);
+    return on;
+}
+
 }  // namespace melophos

@@ -31,7 +31,7 @@ How to read the boxes. A ticked item is built and its tests pass on a computer. 
 
 - [x] USB-MIDI host, powering the instrument from the hub (host-tested, awaits a board)
 - [x] Bluetooth MIDI through NimBLE, designed to be visible to Synthesia and the Studio (host-tested, awaits a board)
-- [ ] Profiles stored in flash and switched from the Studio (in progress: the firmware side is host-tested and the Studio side is not built)
+- [ ] Profiles stored in flash and switched from the Studio (in progress: the firmware side and the relay through the household server are host-tested and the Studio does not use the relay yet)
 - [x] Melody, Rhythm and Listen modes with wrong-note and upcoming-note lights (host-tested, awaits a board)
 - [x] Sessions published over MQTT (host-tested, awaits a board)
 - [x] Updates over Wi-Fi and a browser-based installer (host-tested, awaits a board)
@@ -63,7 +63,7 @@ How to read the boxes. A ticked item is built and its tests pass on a computer. 
 - [ ] Audio import with polyphonic transcription
 - [ ] Tutorial video import for falling-note videos the user has the rights to use
 - [ ] Spotify learn list from listening history
-- [ ] Room lights through WLED and Home Assistant
+- [ ] Room lights through WLED and Home Assistant (in progress: the server's WLED and Home Assistant paths are built and the hub's own DDP stream for 50 ms is host-tested and awaits a board)
 - [x] Rhythm game mode with personal bests in the Studio. A result is the scoring engine's own figures with no points, stars, levels or streaks
 - [ ] Published container images and a one-command install guide
 

@@ -24,8 +24,10 @@ import psycopg
 from prometheus_client import Counter
 from pydantic import ValidationError
 
+from .commands import ACK_MAX_BYTES, BadReply, CommandStore, parse_reply
 from .db import Pool, Row
 from .mqtt import (
+    ACK_KIND,
     MAX_BYTES,
     MAX_SESSION_EVENTS,
     MODELS,
@@ -141,8 +143,9 @@ class IngestHandler:
         parsed = parse_topic(topic)
         if parsed is None:
             return Outcome.bad_topic, "topic is not melophos/<device>/<kind>"
-        if len(payload) > MAX_BYTES[parsed.kind]:
-            return Outcome.too_large, f"over {MAX_BYTES[parsed.kind]} bytes"
+        limit = ACK_MAX_BYTES if parsed.kind == ACK_KIND else MAX_BYTES[parsed.kind]
+        if len(payload) > limit:
+            return Outcome.too_large, f"over {limit} bytes"
         if self._limited(parsed.device_id, parsed.kind):
             self._refused(parsed.device_id)
             return Outcome.rate_limited, "too many messages from this device"
@@ -150,6 +153,8 @@ class IngestHandler:
             owner = self._paired_owner(parsed.device_id)
             if owner is None:
                 return Outcome.unknown_device, "no paired device has this id"
+            if parsed.kind == ACK_KIND:
+                return self._ack(parsed.device_id, payload)
             try:
                 message = MODELS[parsed.kind].model_validate_json(payload)
             except ValidationError as error:
@@ -172,6 +177,20 @@ class IngestHandler:
             return reject.outcome, reject.why
         except (psycopg.Error, OSError) as error:
             return Outcome.error, type(error).__name__
+        return Outcome.stored, ""
+
+    def _ack(self, device_id: str, payload: bytes) -> tuple[Outcome, str]:
+        """A hub's reply to a relayed command. Stored once against a command this server sent to this hub."""
+        try:
+            reply = parse_reply(payload)
+        except BadReply as error:
+            return Outcome.bad_payload, str(error)
+        with self._pool.connection() as conn, conn.transaction():
+            if not CommandStore.answer(conn, device_id, reply):
+                # a second copy of a reply after a lost acknowledgement is normal with QoS 1. A reply to a command
+                # this hub was never sent or one long past its expiry is counted the same way and stores nothing
+                return Outcome.replayed, "no command of this hub is waiting for this reply"
+            conn.execute("UPDATE devices SET last_seen_at = now() WHERE id = %s", (device_id,))
         return Outcome.stored, ""
 
     def _limited(self, device_id: str, kind: str = "notes") -> bool:

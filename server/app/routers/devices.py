@@ -1,6 +1,7 @@
+import json
 from contextlib import suppress
 from datetime import datetime
-from typing import cast
+from typing import Any, cast
 
 from fastapi import APIRouter, HTTPException, Request, Response, status
 from pydantic import BaseModel, Field
@@ -9,8 +10,9 @@ from ..accounts import PAIRING_MINUTES, AddressFull, TooManyDevices, TooManyPend
 from ..auth import AccountDep, AccountsDep, DeviceAnyDep, DeviceDep, LimiterDep, access, client_ip
 from ..broker import BrokerAdmin, BrokerError
 from ..clock import server_time, sync_status
+from ..commands import PROFILE_JSON_MAX, Command, CommandStore, command_topic, payload, state_of
 from ..mqtt import INPUTS
-from ..schemas import name_text
+from ..schemas import MAX_PROFILE_ID, PROFILE_ID_PATTERN, name_text
 from ..security import (
     DEVICE_SECRET_PREFIX,
     broker_password,
@@ -27,6 +29,10 @@ START_IP_LIMIT = 20  # new pairing codes per address per hour
 CLAIM_WINDOW = 600
 CLAIM_ACCOUNT_LIMIT = 5  # wrong codes per account per window
 CLAIM_IP_LIMIT = 20  # wrong codes per address per window
+COMMAND_WINDOW = 60
+COMMAND_LIMIT = (
+    20  # relayed profile commands per hub per minute. The hub holds its own limits on flash writes
+)
 
 
 class PairingStart(BaseModel):
@@ -252,3 +258,123 @@ def remove_device(device_id: str, request: Request, account: AccountDep, account
     with suppress(BrokerError):
         broker_of(request).delete_device(device_id)
     return Response(status_code=204)
+
+
+class ProfileCommandIn(BaseModel):
+    """One of the hub's profile commands, as the Web Serial path sends them (firmware/docs/profiles.md)."""
+
+    command: Command
+    profile_id: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=MAX_PROFILE_ID,
+        pattern=PROFILE_ID_PATTERN,
+        description="For switch and remove",
+    )
+    profile: str | None = Field(
+        default=None,
+        min_length=2,
+        max_length=PROFILE_JSON_MAX,
+        description="For put: the profile as one line of JSON, as the Studio's profile check writes it. The hub"
+        " applies every rule of the schema itself",
+    )
+
+
+class ProfileCommandOut(BaseModel):
+    id: str
+    command: Command
+    state: str = Field(description="pending, answered or expired")
+    created_at: datetime
+    expires_at: datetime = Field(description="The hub refuses the command after this")
+    answered_at: datetime | None
+    reply: dict[str, Any] | None = Field(
+        description="The hub's own reply: ok, then the fields of the command or a message a person can act on"
+    )
+
+
+def commands_of(request: Request) -> CommandStore:
+    return cast(CommandStore, request.app.state.commands)
+
+
+def _command_text(body: ProfileCommandIn) -> str:
+    if body.command == "list":
+        if body.profile_id is not None or body.profile is not None:
+            raise HTTPException(status_code=422, detail="list takes no profile_id and no profile")
+        return "list"
+    if body.command in ("switch", "remove"):
+        if body.profile_id is None or body.profile is not None:
+            raise HTTPException(status_code=422, detail=f"{body.command} needs a profile_id and no profile")
+        return f"{body.command} {body.profile_id}"
+    if body.profile is None or body.profile_id is not None:
+        raise HTTPException(status_code=422, detail="put needs a profile and no profile_id")
+    text = body.profile
+    # one line of printable ASCII, the only text the hub's reader takes. Its other rules stay with the hub
+    if any(not (0x20 <= ord(c) <= 0x7E) for c in text):
+        raise HTTPException(status_code=422, detail="the profile must be one line of printable ASCII")
+    try:
+        parsed = json.loads(text)
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail="the profile is not JSON") from error
+    if not isinstance(parsed, dict):
+        raise HTTPException(status_code=422, detail="the profile must be a JSON object")
+    return f"put {text}"
+
+
+def _command_out(row: Any) -> ProfileCommandOut:
+    return ProfileCommandOut(
+        id=row["id"],
+        command=row["command"],
+        state=state_of(row),
+        created_at=row["created_at"],
+        expires_at=row["expires_at"],
+        answered_at=row["answered_at"],
+        reply=row["reply"],
+    )
+
+
+@router.post(
+    "/devices/{device_id}/profile-commands", status_code=status.HTTP_202_ACCEPTED, **access("account")
+)
+def send_profile_command(
+    device_id: str,
+    body: ProfileCommandIn,
+    request: Request,
+    account: AccountDep,
+    accounts: AccountsDep,
+    limiter: LimiterDep,
+) -> ProfileCommandOut:
+    """Relays a profile command to the hub over MQTT, for when no cable is connected. The answer comes at once with
+    the command's id. Read the hub's reply with the GET route: it is `pending` until the hub answers and `expired`
+    when no reply came in time, for example because the hub is off."""
+    if accounts.get_device(account.id, device_id) is None:
+        raise HTTPException(status_code=404, detail="device not found")
+    text = _command_text(body)
+    ingest = getattr(request.app.state, "ingest", None)
+    if ingest is None:
+        raise HTTPException(status_code=503, detail="the message broker is not available")
+    if not limiter.hit(f"hubcmd:{device_id}", COMMAND_LIMIT, COMMAND_WINDOW):
+        raise HTTPException(
+            status_code=429,
+            detail="too many commands for this hub, wait a minute",
+            headers={"Retry-After": "60"},
+        )
+    store = commands_of(request)
+    command_id, expires = store.create(device_id, body.command)
+    if not ingest.publish(command_topic(device_id), payload(command_id, int(expires.timestamp()), text)):
+        store.forget(command_id)
+        raise HTTPException(status_code=503, detail="the message broker is not available")
+    row = store.get(device_id, command_id)
+    assert row is not None
+    return _command_out(row)
+
+
+@router.get("/devices/{device_id}/profile-commands/{command_id}", **access("account"))
+def get_profile_command(
+    device_id: str, command_id: str, request: Request, account: AccountDep, accounts: AccountsDep
+) -> ProfileCommandOut:
+    if accounts.get_device(account.id, device_id) is None:
+        raise HTTPException(status_code=404, detail="device not found")
+    row = commands_of(request).get(device_id, command_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="command not found")
+    return _command_out(row)

@@ -190,7 +190,7 @@ void NetworkController::step(bool wifiUp) {
     everConnected_ = link_->everConnected();
     if (link_->loginRefusals() >= 2) {
         // the login is wrong, removed or the hub was un-claimed: treat it like a 401
-        platform_.say("mqtt: the broker refuses this hub's login, so pairing starts again");
+        platform_.say("mqtt: the broker refused this hub's login (not authorised), so pairing starts again");
         pairing_.onUnauthorised();
         closeLink();
     }

@@ -1,6 +1,6 @@
 {
   "name": "@melophos/core",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "The MELOPHOS scoring engine for the browser: WebAssembly and a typed wrapper",
   "license": "AGPL-3.0-or-later",
   "type": "module",

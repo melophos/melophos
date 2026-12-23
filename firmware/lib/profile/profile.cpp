@@ -31,6 +31,8 @@ enum Field : uint32_t {
     kNotes = 1u << 14,
     kGeometry = 1u << 15,
     kLeds = 1u << 16,
+    kRoomLights = 1u << 17,
+    kRoomLightsDdp = 1u << 18,
 };
 
 // what a field holds, for the sentence that names a value of the wrong kind
@@ -61,6 +63,8 @@ const FieldRule kFields[] = {
     {"leds.offset", kOffset, Want::Number},
     {"leds.reversed", kReversed, Want::Bool},
     {"leds.serpentine", kSerpentine, Want::Bool},
+    {"room_lights", kRoomLights, Want::Object},
+    {"room_lights.ddp", kRoomLightsDdp, Want::Bool},
 };
 
 const char *words(Want w) {
@@ -240,6 +244,9 @@ class ProfileSink : public JsonSink {
                 return true;
             case kSerpentine:
                 p.serpentine = flag;
+                return true;
+            case kRoomLightsDdp:
+                p.roomLightsDdp = flag;
                 return true;
             default:
                 return unknown(path);
@@ -453,7 +460,8 @@ size_t encodeProfile(const Profile &p, uint8_t *out, size_t cap) {
     out[at++] = (uint8_t)(p.densityDeciPerM & 0xFF);
     out[at++] = (uint8_t)(p.densityDeciPerM >> 8);
     out[at++] = p.offset;
-    out[at++] = (uint8_t)((p.reversed ? 1 : 0) | (p.serpentine ? 2 : 0));
+    // bit 2 is room_lights.ddp. A record from before the field has it clear and the stream stays off
+    out[at++] = (uint8_t)((p.reversed ? 1 : 0) | (p.serpentine ? 2 : 0) | (p.roomLightsDdp ? 4 : 0));
     out[at++] = p.stringCount;
     out[at++] = p.frets;
     memcpy(out + at, p.strings, limits::kMaxStrings);
@@ -483,7 +491,8 @@ bool decodeProfile(const uint8_t *in, size_t length, Profile &out) {
     at += 2;
     p.offset = in[at++];
     p.reversed = in[at] & 1;
-    p.serpentine = (in[at++] & 2) != 0;
+    p.serpentine = (in[at] & 2) != 0;
+    p.roomLightsDdp = (in[at++] & 4) != 0;
     p.stringCount = in[at++];
     p.frets = in[at++];
     memcpy(p.strings, in + at, limits::kMaxStrings);

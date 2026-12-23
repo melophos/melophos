@@ -11,8 +11,10 @@ import type { Hand } from "../songs";
 const SVG = "http://www.w3.org/2000/svg";
 // one white key is 40 units wide, which is 2.5rem at the default size. the figure scales with the player's text size
 export const KEY_UNITS = 40;
-// the hit area of a black key in white key widths. the drawn key is 0.6 wide
-export const BLACK_HIT_WIDTH = 0.72;
+// the hit area of a black key in white key widths. the drawn key is 0.6 wide. a whole white key is 44 px at the
+// smallest text size and a full width gives a black key the 44 px target. two neighbouring black keys then meet at
+// the middle of the white key between them, which keeps its own 44 px wide target below the black keys
+export const BLACK_HIT_WIDTH = 1;
 const RAIL_HEIGHT = 36;
 const KEYS_TOP = 40;
 const WHITE_HEIGHT = 150;

@@ -27,8 +27,8 @@ void tearDown() {}
 // 3: one stray byte from the broker must not poison every later connection
 void test_the_mqtt_client_reconnects_after_any_malformed_first_byte() {
     for (int b = 0; b < 256; b++) {
-        if (b == 0x20 || b == 0x40 || b == 0xD0) {
-            continue;  // these start valid packets
+        if (b == 0x20 || b == 0x40 || b == 0xD0 || b == 0x30 || b == 0x90) {
+            continue;  // these start valid packets (a SUBACK or a PUBLISH unasked is dropped in test_mqttwire)
         }
         FakeClock clock;
         FakeTransport t;

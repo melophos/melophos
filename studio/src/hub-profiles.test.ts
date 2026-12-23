@@ -150,11 +150,23 @@ describe("the profile check reads a file as the hub does", () => {
     expect(refusal(JSON.stringify(fretboard({ frets: 24, leds: { layout: "grid", offset: 7 } })))).toBe("the grid needs more LEDs than the hub can drive (150)");
   });
 
+  it("reads room_lights.ddp as the hub does: off when left out, on only when true", () => {
+    const on = readProfile(JSON.stringify(keyboard({ room_lights: { ddp: true } })));
+    expect(on.ok && on.profile.roomLightsDdp).toBe(true);
+    // the line sent to the hub keeps the setting
+    expect(on.ok && (JSON.parse(on.line) as Record<string, unknown>)["room_lights"]).toEqual({ ddp: true });
+    const absent = readProfile(JSON.stringify(keyboard()));
+    expect(absent.ok && absent.profile.roomLightsDdp).toBe(false);
+    expect(refusal(JSON.stringify(fretboard({ room_lights: { ddp: true } })))).toBe("accepted");
+    expect(refusal(JSON.stringify(keyboard({ room_lights: { ddp: 1 } })))).toBe("room_lights.ddp must be true or false");
+    expect(refusal(JSON.stringify(keyboard({ room_lights: true })))).toBe("room_lights must be an object");
+  });
+
   it("counts a keyboard's LEDs with the hub's own numbers", () => {
     // every count here is the hub's: from firmware/test/test_keymap/test_main.cpp (wip/fw-store 7eef2ab) with the same
     // settings, apart from the last, which is the hub's keymap.cpp itself run on a computer with and without fused
     // multiply-add. 64 bit sums give 163 there and the hub's 32 bit floats 162
-    const keys = (lowest: number, highest: number, over: Partial<HubProfile> = {}): HubProfile => ({ id: "k", name: "K", type: "keyboard", layout: "per-key", lowest, highest, whiteKeyCentiMm: 2350, densityDeciPerM: 0, offset: 0, reversed: false, serpentine: false, strings: [], frets: 0, ...over });
+    const keys = (lowest: number, highest: number, over: Partial<HubProfile> = {}): HubProfile => ({ id: "k", name: "K", type: "keyboard", layout: "per-key", lowest, highest, whiteKeyCentiMm: 2350, densityDeciPerM: 0, offset: 0, reversed: false, serpentine: false, roomLightsDdp: false, strings: [], frets: 0, ...over });
     const strip = (lowest: number, highest: number, over: Partial<HubProfile> = {}): HubProfile => keys(lowest, highest, { layout: "strip", densityDeciPerM: 1440, ...over });
     expect([keys(21, 108), strip(21, 108), keys(36, 96, { offset: 3 }), strip(21, 108, { offset: 3 }), strip(21, 108, { offset: 3, reversed: true })].map(hubLedCount)).toEqual([88, 176, 64, 179, 179]);
     // a black lowest key starts the strip half a white key below it and a black highest key ends it on its centre

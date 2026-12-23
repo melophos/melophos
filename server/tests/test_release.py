@@ -211,6 +211,16 @@ def test_the_engine_wheel_script_uses_the_images_compiler_and_hashed_build_tools
         assert package in script, package
 
 
+def test_the_engine_image_uses_the_compiler_the_toolchain_file_pins():
+    channel = re.search(
+        r'^channel = "([^"]+)"$', (ROOT / "core" / "rust-toolchain.toml").read_text(), re.M
+    ).group(1)
+    engine = re.search(
+        r"^FROM rust:(\S+?)-slim\S* AS engine$", (SERVER / "Dockerfile").read_text(), re.M
+    ).group(1)
+    assert engine == channel
+
+
 def test_the_base_images_are_pinned_by_digest():
     for path in [SERVER / "Dockerfile", DEPLOY / "mosquitto" / "Dockerfile"]:
         froms = re.findall(r"^FROM (\S+)", path.read_text(), re.M)

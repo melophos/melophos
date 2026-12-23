@@ -69,6 +69,8 @@ offset-negative	minimum /leds/offset	leds.offset must be a whole number from 0 t
 offset-not-number	type /leds/offset	leds.offset must be a number
 offset-too-big	maximum /leds/offset	leds.offset must be a whole number from 0 to 32
 reversed-not-bool	type /leds/reversed	leds.reversed must be true or false
+room-lights-ddp-not-bool	type /room_lights/ddp	room_lights.ddp must be true or false
+room-lights-unknown	additionalProperties /room_lights address	unknown field room_lights.address
 root-not-object	type /	a profile must be a JSON object
 schema-empty	minLength /$schema	$schema must be 1 to 80 printable ASCII characters
 schema-not-ascii	pattern /$schema	$schema must be 1 to 80 printable ASCII characters
