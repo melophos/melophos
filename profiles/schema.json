@@ -63,6 +63,14 @@
         "serpentine": { "type": "boolean" }
       },
       "additionalProperties": false
+    },
+    "room_lights": {
+      "type": "object",
+      "description": "Room lights while this profile is active. ddp true has the hub send its notes to the room controller over DDP, once the hub has the controller's address. Off when left out.",
+      "properties": {
+        "ddp": { "type": "boolean" }
+      },
+      "additionalProperties": false
     }
   },
   "allOf": [

@@ -377,6 +377,39 @@ void test_decode_refuses_a_record_that_passes_its_checksum_but_is_out_of_range()
     TEST_ASSERT_FALSE(decodeProfile(buf, sizeof buf, back));
 }
 
+// room_lights.ddp is read, kept in flash in bit 2 of the flags byte and off when left out
+void test_room_lights_ddp_is_read_kept_and_off_by_default() {
+    Profile p;
+    TEST_ASSERT_TRUE(parseText(kGood, p).ok);
+    TEST_ASSERT_FALSE(p.roomLightsDdp);
+    std::string lit = edited("\"reversed\":false}}", "\"reversed\":false},\"room_lights\":{\"ddp\":true}}");
+    TEST_ASSERT_TRUE(parseText(lit, p).ok);
+    TEST_ASSERT_TRUE(p.roomLightsDdp);
+    uint8_t buf[kProfileBytes];
+    TEST_ASSERT_EQUAL(kProfileBytes, encodeProfile(p, buf, sizeof buf));
+    const size_t flags = 33 + 65 + 9;
+    TEST_ASSERT_EQUAL_HEX8(4, buf[flags]);
+    Profile back;
+    TEST_ASSERT_TRUE(decodeProfile(buf, sizeof buf, back));
+    TEST_ASSERT_TRUE(back.roomLightsDdp);
+    TEST_ASSERT_FALSE(back.reversed);
+    // a record written before the field existed has the bit clear: the stream stays off
+    buf[flags] = 0;
+    TEST_ASSERT_TRUE(decodeProfile(buf, sizeof buf, back));
+    TEST_ASSERT_FALSE(back.roomLightsDdp);
+    // an empty object and false both leave it off. A fretboard may ask for room lights too
+    TEST_ASSERT_TRUE(parseText(edited("\"reversed\":false}}", "\"reversed\":false},\"room_lights\":{}}"), p).ok);
+    TEST_ASSERT_FALSE(p.roomLightsDdp);
+    const char *guitar =
+        "{\"id\":\"g\",\"name\":\"G\",\"type\":\"fretboard\",\"strings\":[40,45,50,55,59,64],\"frets\":12,"
+        "\"leds\":{\"layout\":\"grid\"},\"room_lights\":{\"ddp\":true}}";
+    TEST_ASSERT_TRUE(parseText(guitar, p).ok);
+    TEST_ASSERT_TRUE(p.roomLightsDdp);
+    refusedWith(edited("\"reversed\":false}}", "\"reversed\":false},\"room_lights\":true}"), "room_lights must be an object");
+    refusedWith(edited("\"reversed\":false}}", "\"reversed\":false},\"room_lights\":{\"ddp\":1}}"),
+                "room_lights.ddp must be true or false");
+}
+
 static Profile make(const char *id, int lowest = 36, int highest = 96) {
     char json[400];
     snprintf(json, sizeof json,
@@ -831,6 +864,7 @@ int main() {
     RUN_TEST(test_parse_rounds_values_and_bounds_led_count);
     RUN_TEST(test_hostile_documents_never_pass);
     RUN_TEST(test_decode_refuses_a_record_that_passes_its_checksum_but_is_out_of_range);
+    RUN_TEST(test_room_lights_ddp_is_read_kept_and_off_by_default);
     RUN_TEST(test_store_saves_lists_switches_and_survives_a_restart);
     RUN_TEST(test_store_limit_is_eight_profiles_and_a_ninth_is_refused);
     RUN_TEST(test_a_too_small_chip_is_reported);

@@ -1,6 +1,6 @@
 [project]
 name = "melophos-server"
-version = "0.2.0"
+version = "0.2.1"
 description = "MELOPHOS server: practice sessions, note events, song import and integrations"
 readme = "README.md"
 license = "AGPL-3.0-or-later"
@@ -26,6 +26,8 @@ dev = [
     "mypy>=1.18",
     # the release tests read the workflow and compose files
     "pyyaml>=6.0",
+    # Starlette's test client runs on httpx2. With only httpx it warns that the fallback is deprecated
+    "httpx2>=2.18",
 ]
 # the video import prototype (worker/video.py). Not in the image or its lock file, see docs/song-import.md
 video = [

@@ -1,6 +1,6 @@
 {
   "name": "melophos-studio",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "private": true,
   "description": "MELOPHOS Studio: practice, song library and hub setup in the browser",
   "license": "AGPL-3.0-or-later",

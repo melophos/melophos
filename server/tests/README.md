@@ -38,3 +38,12 @@ The compose file uses its own project name, ports 25432 and 21883 on the loopbac
 | `test_app_role.py` | The limited role and the non-superuser owner, the upgrade of an old install and the start-up rights check, with roles of their own |
 | `test_rate_windows.py` | Sliding windows: no double burst at a boundary for sign-in, pairing guesses, uploads and sign-up |
 | `test_stats.py`, `test_health.py`, `test_integrations.py`, `test_profiles.py` | Summaries, health and metrics, integrations and instrument profiles |
+| `test_backup_restore.py` | `backup.sh` and `restore.sh` against a real TimescaleDB under project names that carry the run's process id. Two runs at once never share a stack. Every step of a restore is made to fail and the running database must be left as it was |
+| `test_merge_images.py` | The release's merge step (`.github/scripts/merge-images.sh`) against a real local registry with tiny images: it signs only the index it made and stops when a tag moves |
+| `test_release.py` | The signed images, the pinned compose file, the one-command install against a local web server, the lock files, the Dockerfile and every workflow's pins, timeouts and rights |
+| `test_verify_release.py` | The release gate (`.github/scripts/verify-release.sh`): the tag, the commit, CI and the version must all agree |
+| `test_secrets.py`, `test_clock.py`, `test_claimant.py`, `test_safety_flag.py` | No example secret is accepted, the clock told to hubs and the start-up check, what a hub is shown of the account that claimed it and a safety test that is skipped being loud |
+| `test_rooms.py` | Remote lesson rooms with two real WebSocket clients through the relay |
+| `test_audio_import.py`, `test_video_import.py` | The audio import's route, worker and progress and the video import prototype (skipped without the `video` extra) |
+| `test_session_events.py`, `test_spotify.py`, `test_wled.py` | Session events to Home Assistant through the real broker, the Spotify link against a local fake and the WLED note mapping and senders |
+| `test_protocol_doc.py` | Every example in `docs/protocol.md` passes the server's models, the documented limits match the code and the hub's broker refusal line is the one the document quotes |

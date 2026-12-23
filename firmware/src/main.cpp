@@ -289,6 +289,12 @@ void loop() {
                        mode == Mode::Melody ? "melody" : mode == Mode::Rhythm ? "rhythm" : mode == Mode::Listen ? "listen" : "free",
                        makeStatus(profileId, in));
     network.poll();
+    {
+        bool changed = false;
+        if (network.runProfileCommand(profileStore, &changed) && changed) {
+            console.applyActiveProfile();  // the same as after the serial command
+        }
+    }
     // a new image is confirmed only after a minute in which storage came up and, when the network is on, the broker answered
     ota.tick(millis(), storageOk && (!network.configured() || network.everConnected()));
 }

@@ -33,7 +33,13 @@ DYNSEC_TOPIC = "$CONTROL/dynamic-security/v1"
 HUB_ROLE = "hub"
 INGEST_ROLE = "ingest"
 TOPIC_ROOT = "melophos"
-HUB_KINDS = ("notes", "session", "status")
+# what a hub may publish: its three message kinds and its replies to relayed profile commands (app/commands.py)
+HUB_KINDS = ("notes", "session", "status", "ack")
+# the hub's own command topic. Four levels: the ingest filter `melophos/+/+` never matches it and the hub rule for
+# its kinds cannot reach it either. %u is the login name, which is the device id
+HUB_COMMAND_TOPIC = f"{TOPIC_ROOT}/%u/cmd/profile"
+# only the server's role may send a command, to any hub
+SERVER_COMMAND_TOPIC = f"{TOPIC_ROOT}/+/cmd/profile"
 # the server shares one subscription between its processes and the plugin checks the whole filter
 DEFAULT_GROUP = "melophos-server"
 
@@ -144,7 +150,8 @@ class DynsecBroker:
         }
 
     def ensure_roles(self) -> None:
-        """Idempotent: create the two roles and deny everything not granted. Safe on every start."""
+        """Idempotent: create the two roles and deny everything not granted. Safe on every start, which is also how a
+        broker made by an older version gains the command rules."""
         self._run(
             [
                 {
@@ -156,10 +163,16 @@ class DynsecBroker:
                 },
                 {"command": "createRole", "rolename": HUB_ROLE},
                 {"command": "createRole", "rolename": INGEST_ROLE},
-                # the three topics a hub may publish to, spelled out. No wildcard, so no other last level exists
+                # the topics a hub may publish to, spelled out. No wildcard so no other last level exists
                 *[self._acl(HUB_ROLE, "publishClientSend", f"{TOPIC_ROOT}/%u/{kind}") for kind in HUB_KINDS],
+                # a hub reads its own command topic and nothing else
+                # a pattern because the broker fills in %u only in pattern rules. A literal rule would compare the text
+                # "%u" itself
+                self._acl(HUB_ROLE, "subscribePattern", HUB_COMMAND_TOPIC),
+                self._acl(HUB_ROLE, "publishClientReceive", HUB_COMMAND_TOPIC),
                 self._acl(INGEST_ROLE, "subscribeLiteral", SHARED_FILTER),
                 self._acl(INGEST_ROLE, "publishClientReceive", f"{TOPIC_ROOT}/+/+"),
+                self._acl(INGEST_ROLE, "publishClientSend", SERVER_COMMAND_TOPIC),
             ],
             tolerate=("already exists", "already"),
         )

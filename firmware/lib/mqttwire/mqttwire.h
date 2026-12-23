@@ -41,16 +41,26 @@ inline MqttWireConfig deviceConfig(const char *host, uint16_t port, const char *
 }
 
 // what a packet that came from the broker turned out to be.
-enum class Inbound : uint8_t { None, ConnAck, PubAck, PingResp, Bad };
+enum class Inbound : uint8_t { None, ConnAck, PubAck, PingResp, SubAck, Publish, Bad };
 struct InboundPacket {
     Inbound type;
-    uint8_t code;     // CONNACK return code
-    uint16_t id;      // PUBACK packet id
+    uint8_t code;     // CONNACK return code or the SUBACK's granted QoS (0x80 is a refusal)
+    uint16_t id;      // PUBACK or SUBACK packet id
+    // a PUBLISH only: both point into the parser and last until the next byte is fed
+    const uint8_t *topic;
+    size_t topicLength;
+    const uint8_t *payload;
+    size_t payloadLength;
 };
 
+// the largest PUBLISH a hub takes from the broker: a profile command is the id, the expiry and `put` with up to
+// 1024 bytes of profile JSON, on a topic of at most 76 bytes. Anything larger is a fault
+static const size_t kInboundPublishMax = 1280;
+
 // MQTT 3.1.1, only what a hub needs: connect, publish at QoS 0 or 1, ping,
-// disconnect. A hub never subscribes, so any other packet from the broker is
-// treated as a fault and the connection is dropped.
+// disconnect and one subscription at QoS 0 to the hub's own command topic. The
+// broker therefore only ever sends CONNACK, PUBACK, PINGRESP, SUBACK and a
+// QoS 0 PUBLISH. Any other packet is a fault and the connection is dropped.
 //   connect time-out     5 s for the CONNACK
 //   PUBACK time-out      the caller's (MqttLink uses 10 s)
 //   keep alive           a ping after half the interval of silence and a drop
@@ -60,6 +70,8 @@ size_t buildConnect(uint8_t *out, size_t cap, const MqttWireConfig &c);
 // returns 0 when the topic or payload cannot fit
 size_t buildPublish(uint8_t *out, size_t cap, const char *topic, const uint8_t *payload, size_t length, bool qos1,
                     uint16_t packetId, bool dup);
+// one topic filter at QoS 0. Returns 0 when it cannot fit or the packet id is 0
+size_t buildSubscribe(uint8_t *out, size_t cap, const char *topic, uint16_t packetId);
 // feeds bytes from the broker one at a time. Returns a finished packet or None
 // while more bytes are needed. Bad means a malformed or unexpected packet.
 class InboundParser {
@@ -69,14 +81,24 @@ class InboundParser {
     void reset() {
         count_ = 0;
         need_ = 0;
+        lengthBytes_ = 0;
+        remaining_ = 0;
         bad_ = false;
     }
 
    private:
-    uint8_t buf_[8];
+    // the fixed header (1 byte plus up to 4 length bytes) and the body
+    uint8_t buf_[5 + kInboundPublishMax];
     size_t count_ = 0;
     size_t need_ = 0;
+    size_t lengthBytes_ = 0;
+    size_t remaining_ = 0;
     bool bad_ = false;
+    InboundPacket fault() {
+        bad_ = true;
+        return InboundPacket{Inbound::Bad, 0, 0, nullptr, 0, nullptr, 0};
+    }
+    InboundPacket finish();
 };
 
 class MqttWireClient : public MqttClient {
@@ -94,9 +116,20 @@ class MqttWireClient : public MqttClient {
     bool pollAck(int &id) override;
     void service() override;
     int refusal() override { return refusal_; }
+    bool subscribe(const char *topic) override;
+    bool subscribed() const { return subscribed_; }
+    bool pollMessage(uint8_t *out, size_t cap, size_t &length) override;
 
    private:
     int refusal_ = 0;
+    char topic_[96] = "";
+    uint16_t subscribeId_ = 0;
+    bool subscribed_ = false;
+    // one message waits here until the link takes it. A second that comes first is dropped: the server hears no
+    // reply and the person sees the command time out
+    uint8_t inbox_[kInboundPublishMax];
+    size_t inboxLength_ = 0;
+    bool inboxFull_ = false;
     Clock &clock_;
     Transport &transport_;
     MqttWireConfig config_;
@@ -113,6 +146,7 @@ class MqttWireClient : public MqttClient {
     bool send(const uint8_t *data, size_t n);
     void handle(const InboundPacket &p);
     void drop();
+    uint16_t takeId();
 };
 
 }  // namespace melophos

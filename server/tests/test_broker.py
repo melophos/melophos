@@ -197,14 +197,15 @@ def test_a_message_larger_than_the_broker_allows_is_refused(two_hubs):
         stop(client)
 
 
-def test_the_hub_may_publish_the_three_exact_topics_and_nothing_else(two_hubs):
+def test_the_hub_may_publish_its_four_exact_topics_and_nothing_else(two_hubs):
     a, sa, _b, _sb = two_hubs
     client, ok = connect(a, sa)
     assert ok
-    for kind in ("notes", "session", "status"):
+    # its three message kinds and its replies to relayed commands
+    for kind in ("notes", "session", "status", "ack"):
         info = client.publish(f"melophos/{a}/{kind}", b"{}", qos=1)
         assert wait_ack(client, info.mid) is True, kind
-    for other in ("anything", "s1", "notes2", "Notes", "x/y"):
+    for other in ("anything", "s1", "notes2", "Notes", "x/y", "cmd/profile", "acks"):
         info = client.publish(f"melophos/{a}/{other}", b"{}", qos=1)
         assert wait_ack(client, info.mid) is False, other
     stop(client)

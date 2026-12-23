@@ -210,6 +210,7 @@ def test_every_reviewed_websocket_refuses_a_connection_with_no_credentials(clien
 BODIES = {
     ("PUT", "/hands"): {"changes": [{"idx": 0, "hand": "left"}]},
     ("POST", "/enable"): {"password": "correct horse battery"},
+    ("POST", "/profile-commands"): {"command": "list"},
 }
 
 
@@ -242,6 +243,8 @@ def a_world(client):
         "device_id": hub.device_id,
         "song_id": song["id"],
         "endpoint_id": endpoint["id"],
+        # made in the store: this client has no broker to send it through
+        "command_id": client.app.state.commands.create(hub.device_id, "list")[0],
     }
     return a, b, ids, other["id"], new_hub
 

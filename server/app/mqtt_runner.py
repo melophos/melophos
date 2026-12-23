@@ -5,6 +5,7 @@ the callback here catches again around it. A supervisor thread watches the clien
 new client if it ever dies and `healthy()` feeds the readiness route so a dead ingest is visible from outside.
 """
 
+import contextlib
 import logging
 import threading
 
@@ -48,6 +49,9 @@ class MqttIngest:
         self._supervisor: threading.Thread | None = None
         self.subscribed = False
         self.restarts = 0
+        self._publish_lock = threading.Lock()
+        self._waiting: set[int] = set()
+        self._refused_mids: set[int] = set()
 
     def _build(self) -> mqtt.Client:
         client = mqtt.Client(
@@ -59,6 +63,7 @@ class MqttIngest:
         client.on_connect = self._on_connect
         client.on_message = self._on_message
         client.on_disconnect = self._on_disconnect
+        client.on_publish = self._on_publish
         client.reconnect_delay_set(min_delay=1, max_delay=30)
         return client
 
@@ -68,6 +73,14 @@ class MqttIngest:
             return
         client.subscribe(shared_filter(self.group), qos=1)
         self.subscribed = True
+
+    def _on_publish(self, _c: mqtt.Client, _u: object, mid: int, reason: object, _p: object) -> None:
+        # with MQTT 5 the broker acknowledges a publish its rules refuse with a failure reason. Only the ids of
+        # publishes still waiting are kept so the set stays small
+        if getattr(reason, "is_failure", False):
+            with self._publish_lock:
+                if mid in self._waiting:
+                    self._refused_mids.add(mid)
 
     def _on_disconnect(self, _c: mqtt.Client, _u: object, _f: object, _reason: object, _p: object) -> None:
         self.subscribed = False
@@ -90,6 +103,28 @@ class MqttIngest:
             self._host, self._port, keepalive=30, clean_start=False, properties=properties
         )
         self._client.loop_start()
+
+    def publish(self, topic: str, payload: bytes, timeout: float = 5.0) -> bool:
+        """Sends one message at QoS 1 on the server's own login and waits for the broker to take it. False when the
+        broker is not connected or did not take it in time. Used for relayed hub commands (app/commands.py)."""
+        client = self._client
+        if client is None or not client.is_connected():
+            return False
+        with self._publish_lock:
+            # the lock is held over the publish so an answer cannot arrive before its id is waiting
+            try:
+                info = client.publish(topic, payload, qos=1)
+            except (RuntimeError, ValueError, OSError):
+                return False
+            self._waiting.add(info.mid)
+        # a publish that cannot finish (the connection went) raises here and is reported as not taken below
+        with contextlib.suppress(RuntimeError, ValueError, OSError):
+            info.wait_for_publish(timeout)
+        with self._publish_lock:
+            self._waiting.discard(info.mid)
+            refused = info.mid in self._refused_mids
+            self._refused_mids.discard(info.mid)
+        return info.is_published() and info.rc == mqtt.MQTT_ERR_SUCCESS and not refused
 
     def thread_alive(self) -> bool:
         thread = getattr(self._client, "_thread", None) if self._client else None

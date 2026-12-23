@@ -99,6 +99,8 @@ A new hub asks for an identity, shows the code on its screen and the owner types
 | `GET /api/v1/devices/{id}` | account | | 200 one device with the same fields. 404 |
 | `POST /api/v1/devices/{id}/credential` | account | | 200 `{device_id, device_secret}` and the old secret stops working. 404 |
 | `DELETE /api/v1/devices/{id}` | account | | 204. The hub is unpaired and its sessions are deleted. 404 |
+| `POST /api/v1/devices/{id}/profile-commands` | account | 20 a minute for each hub | 202 `{id, command, state, created_at, expires_at, answered_at, reply}`. The body is `{command, profile_id}` for `switch` and `remove` or `{command, profile}` for `put`, where `profile` is the profile JSON as text of at most 1024 bytes. The server publishes it to the hub's command topic (docs/protocol.md). 404 not the account's hub. 422 bad input. 429 over the limit. 503 no broker connection, nothing is kept |
+| `GET /api/v1/devices/{id}/profile-commands/{command_id}` | account | | 200 the command with `state` `pending`, `answered` (with the hub's `reply`) or `expired`. 404 |
 
 `profile_id`, `active_inputs`, `dropped_events` and `status_at` come from the hub's last `status` message and are null (0 for `dropped_events`) until its first. `status_at` is when the server stored that report, not when the hub sent it, so a report the broker held during a server outage gets the time it was stored.
 

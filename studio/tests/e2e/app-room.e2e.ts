@@ -287,3 +287,42 @@ test("making a room needs a sign-in and says so before anything is sent", async 
   await expect(p.getByTestId("room-make")).toHaveCount(0);
   expect(calls).toEqual([]);
 });
+
+test("at 320 px, the narrowest supported width, every black key on the room's keyboard takes a press 44 px wide", async ({ page, context }) => {
+  await context.routeWebSocket(/.*/, (ws) => void ws.close());
+  await page.setViewportSize({ width: 320, height: 800 });
+  await page.goto(`/#/room/${ROOM}/${JOIN}`);
+  const blacks = page.locator(".kb-svg .key-black");
+  await expect(blacks.first()).toBeAttached();
+  const count = await blacks.count();
+  expect(count).toBeGreaterThan(0);
+  const short: string[] = [];
+  for (let i = 0; i < count; i++) {
+    const key = blacks.nth(i);
+    await key.scrollIntoViewIfNeeded();
+    // a press anywhere on the hit area plays the key: points 21 px either side of its centre must reach it (hit testing snaps to whole pixels)
+    const found = await key.evaluate((group) => {
+      const hit = group.querySelector(".hit") ?? group;
+      const r = hit.getBoundingClientRect();
+      const y = r.top + r.height / 2;
+      const centre = r.left + r.width / 2;
+      const reach = [-21, 0, 21].map((dx) => document.elementFromPoint(centre + dx, y)?.closest(".key") === group);
+      return { note: group.getAttribute("data-note"), width: r.width, reach };
+    });
+    if (found.width < 43.5 || found.reach.includes(false)) short.push(`${found.note}: ${found.width.toFixed(1)} px, reached ${found.reach.join(" ")}`);
+  }
+  expect(short).toEqual([]);
+  // a white key between two black keys keeps a target of its own below them, at least 44 px each way
+  const d = page.locator(".kb-svg .key-white[data-note='62']");
+  await d.scrollIntoViewIfNeeded();
+  const below = await d.evaluate((group) => {
+    const body = group.querySelector(".body")!.getBoundingClientRect();
+    const black = document.querySelector(".kb-svg .key-black[data-note='61'] .hit")!.getBoundingClientRect();
+    const x = body.left + body.width / 2;
+    const y = (black.bottom + body.bottom) / 2;
+    return { width: body.width, height: body.bottom - black.bottom, reached: document.elementFromPoint(x, y)?.closest(".key") === group };
+  });
+  expect(below.width).toBeGreaterThanOrEqual(43.5);
+  expect(below.height).toBeGreaterThanOrEqual(43.5);
+  expect(below.reached).toBe(true);
+});

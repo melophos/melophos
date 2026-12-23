@@ -73,6 +73,12 @@ class DdpSender {
     uint8_t packet_[ddp::kMaxPacket];
 };
 
+// the room light stream runs only while the active profile asks for it (room_lights.ddp, see lib/profile) and the
+// owner has given the hub a controller address. A profile copied from another home therefore never sends to an
+// address on its own. The board glue calls this at start-up, after every profile change and when the address is set
+// or cleared. Returns whether the sender is now on
+bool followRoomLights(DdpSender &sender, bool profileAsks, bool controllerSet);
+
 // keeps a held note lit. A controller leaves realtime mode once no packet has come for its realtime timeout
 // (2.5 s by default in WLED) and goes back to its own effect, so a frame sent only when a note changes goes dark
 // on the wall while the key is still down. The render loop gives each new frame to show() and calls tick() on

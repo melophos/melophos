@@ -271,6 +271,29 @@ class FakeMqtt : public MqttClient {
     }
     void service() override {}
     void ackNow(int id) { acks_.push_back(id); }
+    bool failSubscribe = false;
+    std::vector<std::string> subscriptions;
+    std::vector<std::string> inbox;  // messages the broker has for the hub on its subscription
+    bool subscribe(const char *topic) override {
+        if (!up || failSubscribe) {
+            return false;
+        }
+        subscriptions.push_back(topic);
+        return true;
+    }
+    bool pollMessage(uint8_t *out, size_t cap, size_t &length) override {
+        if (inbox.empty()) {
+            return false;
+        }
+        std::string m = inbox.front();
+        inbox.erase(inbox.begin());
+        if (m.size() > cap) {
+            return false;
+        }
+        memcpy(out, m.data(), m.size());
+        length = m.size();
+        return true;
+    }
 
    private:
     std::vector<int> acks_;

@@ -16,6 +16,7 @@ from types import FrameType
 
 from app.accounts import AccountStore
 from app.broker import DynsecBroker, reconcile
+from app.commands import CommandStore
 from app.config import check_secrets, get_settings
 from app.db import Pool, check_least_privilege, make_pool
 from app.objects import S3Config, S3Store, StorageError
@@ -96,6 +97,7 @@ def build_loops(
     scores = ScoreRunner(pool, choose_scorer(settings.allow_stand_in_scorer))
     accounts = AccountStore(pool, settings.secret_key)
     limiter = RateLimiter(pool)
+    commands = CommandStore(pool)
     sessions = finishing_store(pool)
     broker = (
         DynsecBroker(
@@ -153,6 +155,7 @@ def build_loops(
         sessions.close_quiet()
         limiter.purge()
         accounts.purge_expired()
+        commands.purge()
         fail_stuck(pool, settings.audio_stuck_minutes)
         if broker is not None:
             reconcile(broker, accounts.broker_logins_due())

@@ -11,6 +11,7 @@ Modules with no Arduino or ESP-IDF dependency, so they build and run on the deve
 | [`profile/`](profile/) | Parses and validates a profile with the schema's limits and the strip length |
 | [`profilestore/`](profilestore/) | Profiles in flash that survive a power cut at any step |
 | [`profilecmd/`](profilecmd/) | The Studio's list, switch, put and remove commands |
+| [`hubcmd/`](hubcmd/) | The same commands from the household server over MQTT: the id, the expiry, the replay rule and the reply |
 | [`practice/`](practice/) | The Melody, Rhythm and Listen engine, the light renderer with its second signals and the current ceiling the output guard (flash limit and current ceiling at the sink) and the loop that ties them to the note bus |
 | [`encoder/`](encoder/) | The rotary encoder: a quadrature decoder with detents, a debounced switch with press and long press and a short event queue that drops the oldest. Awaits a board |
 | [`buzzer/`](buzzer/) | The buzzer driver: off by default, longest sound, least gap, duty limit, never driven when a build claims the pin for JTAG. Awaits a board |
@@ -23,7 +24,7 @@ Modules with no Arduino or ESP-IDF dependency, so they build and run on the deve
 | [`blemidi/`](blemidi/) | The Bluetooth MIDI link: guide lights in, played notes out |
 | [`recordpair/`](recordpair/) | A small value in two flash sectors and a counter that never repeats across power cuts |
 | [`publish/`](publish/) | MQTT topics, payloads, the offline queue and the QoS 1 delivery with back-off |
-| [`mqttwire/`](mqttwire/) | MQTT 3.1.1 packets and a client over a transport seam |
+| [`mqttwire/`](mqttwire/) | MQTT 3.1.1 packets and a client over a transport seam, with one QoS 0 subscription for profile commands |
 | [`tlscheck/`](tlscheck/) | Certificate validity dates, checked by us because the core's mbedTLS does not |
 | [`identity/`](identity/) | The provisioned settings, their validation and the `provision` commands |
 | [`pairing/`](pairing/) | The pairing flow as a state machine |

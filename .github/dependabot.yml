@@ -128,6 +128,9 @@ updates:
       # the image runs the Python its lock files are made for, so a new Python minor is moved by hand with new locks
       - dependency-name: "python"
         update-types: ["version-update:semver-minor"]
+      # the engine stage uses the compiler core/rust-toolchain.toml pins. Its version moves by hand with that file
+      - dependency-name: "rust"
+        update-types: ["version-update:semver-minor", "version-update:semver-patch"]
 
   - package-ecosystem: docker
     directory: /server/deploy/mosquitto

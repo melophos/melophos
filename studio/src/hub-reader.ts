@@ -44,6 +44,7 @@ export interface HubProfile {
   offset: number;
   reversed: boolean;
   serpentine: boolean;
+  roomLightsDdp: boolean;
   strings: number[];
   frets: number;
 }
@@ -70,6 +71,8 @@ const SCHEMA_REF = 1 << 13;
 const NOTES = 1 << 14;
 const GEOMETRY = 1 << 15;
 const LEDS = 1 << 16;
+const ROOM_LIGHTS = 1 << 17;
+const ROOM_LIGHTS_DDP = 1 << 18;
 
 // what a field holds, for the sentence that names a value of the wrong kind
 type Want = "text" | "number" | "bool" | "object" | "notes";
@@ -94,6 +97,8 @@ const FIELDS: Record<string, { bit: number; want: Want }> = {
   "leds.offset": { bit: OFFSET, want: "number" },
   "leds.reversed": { bit: REVERSED, want: "bool" },
   "leds.serpentine": { bit: SERPENTINE, want: "bool" },
+  room_lights: { bit: ROOM_LIGHTS, want: "object" },
+  "room_lights.ddp": { bit: ROOM_LIGHTS_DDP, want: "bool" },
 };
 const SCHEMA_REF_MAX = 80;
 
@@ -136,7 +141,7 @@ function printable(s: string, max: number): boolean {
 }
 
 class ProfileSink {
-  p: HubProfile = { id: "", name: "", type: "keyboard", layout: "per-key", lowest: 0, highest: 0, whiteKeyCentiMm: 0, densityDeciPerM: 0, offset: 0, reversed: false, serpentine: false, strings: [], frets: 0 };
+  p: HubProfile = { id: "", name: "", type: "keyboard", layout: "per-key", lowest: 0, highest: 0, whiteKeyCentiMm: 0, densityDeciPerM: 0, offset: 0, reversed: false, serpentine: false, roomLightsDdp: false, strings: [], frets: 0 };
   seen = 0;
   error = "";
 
@@ -206,6 +211,9 @@ class ProfileSink {
         return true;
       case SERPENTINE:
         p.serpentine = flag;
+        return true;
+      case ROOM_LIGHTS_DDP:
+        p.roomLightsDdp = flag;
         return true;
       default:
         return this.unknown(path);

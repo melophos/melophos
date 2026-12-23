@@ -3,14 +3,21 @@ U1,1,ESP32-S3-WROOM-1-N16R8,module,Microcontroller with Wi-Fi and Bluetooth LE
 U2,1,74HCT125,SOIC-14,3.3 V to 5 V level shift for the LED data lines
 U3,1,TPS2553,SOT-23-6,Current-limited power switch for the USB host port
 U4,1,AP2112K-3.3,SOT-23-5,3.3 V regulator for the module
-U5,1,6N138,SOIC-8,Optocoupler for MIDI in
+U5,1,H11L1 (H11L1SR2M),SMDIP-6,Optocoupler for MIDI in
 U6,1,PCM1808,TSSOP-14,I2S audio ADC for instrument and line input
-J1,1,USB-C receptacle,16-pin,Power in and programming
+U7,1,CH340C,SOIC-16,USB to serial bridge for programming and the console
+U8,1,74LVC1G07,SOT-23-5,Open-drain buffer for MIDI out
+U9,1,TLV9061,SOT-23-5,Buffer for the instrument pickup
+"U10,U11",2,USBLC6-2SC6,SOT-23-6,ESD protection for the two USB-C ports
+U13,1,TL431B,SOT-23,Reference for the over-voltage lockout on the DC inlet
+J1,1,USB-C receptacle,16-pin,USB power and programming
 J2,1,USB-C receptacle,16-pin,USB host port for the instrument
-"J3,J4",2,3.5 mm TRS jack,PJ-320,MIDI in and MIDI out (type A)
+"J3,J4,J10",3,3.5 mm TRS jack (Same Sky SJ1-3523N),through-hole,MIDI in and MIDI out (type A) and the line input
 J5,1,6.35 mm TS jack,through-hole,Instrument input
-"J6,J7",2,JST-XH 3-pin,through-hole,LED outputs (keys and frets)
-F1,1,PTC fuse 4 A,1812,LED supply protection
+"J6,J7,J14",3,JST VH 3-pin (B3P-VH),through-hole,"LED outputs (keys, frets and a third output)"
+J8,1,5.5 x 2.1 mm DC barrel jack,through-hole,5 V DC power in
+J9,1,2-pin screw terminal,5.08 mm pitch,5 V feed for the LED strips
+F1,1,Resettable fuse 6 A (Bourns MF-R600),radial,Protection on the 5 V DC inlet
 C1,1,1000 uF 10 V electrolytic,radial,LED supply bulk capacitance
-"R1,R2",2,330 ohm,0603,LED data line series resistors
-"SW1,SW2",2,Tactile switch,SMD,Boot and reset
+"R1,R2,R63",3,330 ohm,0603,LED data line series resistors
+"SW1,SW2",2,Tactile switch (Omron B3U-1000P),SMD,Boot and reset

@@ -19,5 +19,6 @@
 | `015_integrations.sql` | Sealed Spotify tokens, linking states and the session start and end notification |
 | `016_object_deletions.sql` | Recordings waiting to be removed from object storage, written by a trigger when a song with a stored recording is deleted |
 | `017_quiet_sessions.sql` | When each session last had a message and what ended it (`message` or `quiet`), the index the tidy-up reads and one webhook delivery for each way a session ends. It can be undone with the statements at the end of the file, which `test_migrations.py` runs |
+| `018_hub_commands.sql` | Profile commands relayed to a hub over MQTT: the id, the command word, the expiry and the hub's reply |
 
 Name new files with the next three-digit number and a short description, for example `007_add_song_tags.sql`.

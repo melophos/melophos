@@ -50,7 +50,9 @@ JOIN_WINDOW = 60.0
 # an account token in a hello costs a database lookup, so after this many refused ones a minute an address waits
 LOOKUPS_PER_ADDRESS = 20
 LOOKUP_WINDOW = 60.0
-MAX_TRACKED_ADDRESSES = 10_000
+# each refusal count is kept per address and room pair. This caps pairs rather than addresses. Past it the
+# counts whose minute has ended are swept out
+MAX_TRACKED_LOOKUPS = 10_000
 ROOMS_PER_ACCOUNT = 3
 ROOMS_PER_HOUR = 20
 MAX_ROOMS = 1000
@@ -112,7 +114,7 @@ class RoomHub:
 
     def lookup_failed(self, address: str, room_id: str, now: float | None = None) -> None:
         now = time.monotonic() if now is None else now
-        if len(self.lookups) > MAX_TRACKED_ADDRESSES:
+        if len(self.lookups) > MAX_TRACKED_LOOKUPS:
             for key in [k for k, v in self.lookups.items() if not _within(v, now, LOOKUP_WINDOW)]:
                 del self.lookups[key]
         _within(self.lookups.setdefault((address, room_id), deque()), now, LOOKUP_WINDOW).append(now)

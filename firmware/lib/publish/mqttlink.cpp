@@ -1,5 +1,7 @@
 #include "mqttlink.h"
 
+#include <stdio.h>
+
 namespace melophos {
 
 namespace {
@@ -22,7 +24,49 @@ class BufferSink : public ChunkSink {
     size_t cap_;
 };
 
+size_t ownTopic(char *out, size_t cap, const char *deviceId, const char *rest) {
+    if (!validDeviceId(deviceId)) {
+        return 0;
+    }
+    int n = snprintf(out, cap, "melophos/%s/%s", deviceId, rest);
+    return (n > 0 && (size_t)n < cap) ? (size_t)n : 0;
+}
+
 }  // namespace
+
+size_t commandTopicFor(char *out, size_t cap, const char *deviceId) {
+    return ownTopic(out, cap, deviceId, "cmd/profile");
+}
+
+size_t ackTopicFor(char *out, size_t cap, const char *deviceId) {
+    return ownTopic(out, cap, deviceId, "ack");
+}
+
+bool MqttLink::subscribeCommands() {
+    char topic[96];
+    return commandTopicFor(topic, sizeof topic, deviceId_) != 0 && client_.subscribe(topic);
+}
+
+void MqttLink::passCommands() {
+    size_t length = 0;
+    // the payload buffer is free here: nothing is being encoded between pumps
+    while (client_.pollMessage(payload_, sizeof payload_, length)) {
+        commands_->offerCommand(payload_, length);
+    }
+}
+
+int MqttLink::sendAck() {
+    size_t length = 0;
+    if (!commands_->takeAck((char *)payload_, sizeof payload_, length)) {
+        return 0;
+    }
+    char topic[96];
+    if (ackTopicFor(topic, sizeof topic, deviceId_) == 0) {
+        return 0;  // cannot be addressed: dropped and the server times the command out
+    }
+    // QoS 0 keeps the one-in-flight rule for sessions untouched. A lost reply shows as a time-out
+    return client_.publish(topic, payload_, length, false) >= 0 ? 1 : -1;
+}
 
 void MqttLink::failed() {
     failures_++;
@@ -176,6 +220,11 @@ void MqttLink::pump() {
         backingOff_ = false;  // a drop from now on reconnects at once, however long the link stays up
         everConnected_ = true;
         statusDue_ = true;  // status goes out on every connect
+        // the broker forgets a clean session's subscription on every drop so it is asked for again each time
+        if (commands_ != nullptr && !subscribeCommands()) {
+            failed();
+            return;
+        }
     }
     client_.service();
     if (!client_.connected()) {
@@ -191,6 +240,9 @@ void MqttLink::pump() {
             inflight_ = 0;
         }
     }
+    if (commands_ != nullptr) {
+        passCommands();
+    }
     if (inflight_ != 0 && (uint32_t)(now - inflightSinceMs_) >= kAckTimeoutMs) {
         failed();  // no PUBACK: reconnect and send the same message again
         return;
@@ -204,6 +256,16 @@ void MqttLink::pump() {
         statusDue_ = false;
         lastStatusMs_ = now;
         paced(clock_.nowMs());
+    }
+    if (commands_ != nullptr && paceOpen(clock_.nowMs())) {
+        int sent = sendAck();
+        if (sent < 0) {
+            failed();
+            return;
+        }
+        if (sent > 0) {
+            paced(clock_.nowMs());
+        }
     }
     if (inflight_ == 0 && paceOpen(clock_.nowMs()) && !sendFront()) {
         failed();

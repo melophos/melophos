@@ -21,6 +21,9 @@ Hubs publish to `melophos/<device_id>/<kind>`.
 | `notes` | A batch of note events in a JSON object, see message bodies | Every 250 ms while notes are being played |
 | `session` | A finished practice session | When a session ends |
 | `status` | Firmware version, active inputs, profile, dropped-event count | On connect and every 60 seconds |
+| `ack` | The hub's reply to a profile command, see [profile commands](#profile-commands) | Once for each command it runs or refuses |
+
+A hub reads one topic of its own, `melophos/<device_id>/cmd/profile`, where the household server sends profile commands. Nothing else reaches a hub through the broker.
 
 > [!WARNING]
 > Device ids arrive from the network, so the server rejects any topic whose device id is not 3 to 64 lower case letters, digits or hyphens or whose kind is not listed above.
@@ -48,7 +51,7 @@ Connect to the broker over TLS on port 8883 with MQTT 5 (3.1.1 also connects) wi
 | Client id | Exactly the `device_id`. The broker refuses a login whose client id is anything else |
 | Keep alive | 30 to 60 seconds |
 | Publish | QoS 1 for `notes` and `session`. `status` may go at QoS 0 (the hub sends it so), because the next one replaces a lost one. The retain flag is always off |
-| Subscribe | Never. The broker refuses every subscription from a hub |
+| Subscribe | Its own command topic `melophos/<device_id>/cmd/profile` at QoS 0, again after every connect. The broker refuses any other subscription from a hub |
 
 The device secret stays for HTTPS calls only. A broker password seen on the wire or in the broker's files is useless on the HTTP API. The server makes the same value when it creates the hub's broker login.
 
@@ -59,7 +62,7 @@ The device secret stays for HTTPS calls only. A broker password seen on the wire
 
 In Python: `hmac.new(secret.encode(), b"mqtt", hashlib.sha256).hexdigest()`. In C with mbedTLS: `mbedtls_md_hmac(mbedtls_md_info_from_type(MBEDTLS_MD_SHA256), secret, strlen(secret), "mqtt", 4, out)` then print the 32 bytes as hex.
 
-A refused connection (CONNACK "not authorised") means the login is wrong or removed or the hub is not claimed yet (see below). Do not retry faster than once a minute and treat it like a 401 above. With MQTT 5 a publish to a topic that is not the hub's own is answered with a failure reason code. With 3.1.1 it is dropped without a sign. Either way a successful PUBACK only means the broker took the message: the server checks the body afterwards and may skip it and it sends nothing back. Firmware therefore cannot learn that a body was rejected and must build bodies exactly as below.
+A refused connection (CONNACK "not authorised") means the login is wrong or removed or the hub is not claimed yet (see below). Do not retry faster than once a minute and treat it like a 401 above. The hub firmware does this after two refused connections in a row and says `mqtt: the broker refused this hub's login (not authorised), so pairing starts again` on its serial port. With MQTT 5 a publish to a topic that is not the hub's own is answered with a failure reason code. With 3.1.1 it is dropped without a sign. Either way a successful PUBACK only means the broker took the message: the server checks the body afterwards and may skip it and it sends nothing back. Firmware therefore cannot learn that a body was rejected and must build bodies exactly as below.
 
 ### Message bodies
 
@@ -131,6 +134,32 @@ With QoS 1 a message can arrive twice. The server drops any message whose `(boot
 
 A session whose `session` message never arrives is closed by the server once it has had no message for 6 hours, ended at its last event with the summary of the events stored. It then shows in the owner's list with `end_reason` `quiet` and no mode or song. Its webhooks are sent. A message that still comes for it later is taken. A `notes` message opens it again and it leaves the list until it closes once more. The `session` message closes it with `end_reason` `message`, its mode and its song. A webhook receiver gets such a session at most twice, once for each `end_reason`. A session closed by its own `session` message takes no more messages.
 
+### Profile commands
+
+The Studio can list, switch, store and remove a hub's profiles through the household server when no cable is plugged in ([ADR 13](decisions.md#adr-13-profile-commands-travel-over-mqtt)). The owner calls `POST /api/v1/devices/{device_id}/profile-commands` and the server publishes one line to the hub's command topic:
+
+```text
+<id> <expires> <command>
+```
+
+| Part | Rule |
+| --- | --- |
+| `id` | 16 to 32 of `A-Z`, `a-z`, `0-9`, `-` and `_`, made by the server for this command only |
+| `expires` | Whole seconds since the Unix epoch. The server gives 30 seconds |
+| `command` | What the serial port takes after the word `profile`: `list`, `switch <id>`, `put <profile JSON>` or `remove <id>`, on one line |
+
+Only the household server's broker login may publish to a command topic and a hub may read its own only. The hub drops a line that does not parse, since it has no id to answer. It runs each id at most once and drops a repeat without a reply. It refuses a command whose expiry has passed or is more than 120 seconds ahead of its clock and one that comes before it has a believed time. A captured or repeated command therefore cannot run again. For everything else it answers on `melophos/<device_id>/ack` at QoS 0 with the same reply the serial port prints:
+
+```text
+{"id":"<id>","reply":{"ok":true,"active":"mine","profiles":[{"id":"mine","name":"My keys"}]}}
+```
+
+`reply` always has `ok` and has a `message` a person can act on when `ok` is false. The server keeps the reply against the command and `GET /api/v1/devices/{device_id}/profile-commands/{id}` shows it with the state `pending`, `answered` or `expired`. A reply more than 30 seconds after the expiry is not stored. The server takes at most 20 commands a minute for one hub and keeps them for a day. A hub that is offline does not get the command later: it expires and the person sends it again.
+
+## Room lights
+
+The hub sends the room light stream itself, straight to a controller such as WLED on the home network, over DDP on UDP port 4048 ([ADR 12](decisions.md#adr-12-the-hub-sends-the-room-light-stream)). It does not go through the broker or the server. The stream runs only while the active profile has `"room_lights": {"ddp": true}` and the owner has given the hub the controller's address. Each frame is the note's colour by pitch class at twice its velocity with a floor of 8, the same values as the server's WLED integration. A lit frame is sent again every second while it is unchanged and a note-off clears it. The packet layout and the controller settings are in [firmware/docs/room-lights.md](../firmware/docs/room-lights.md). The server's WLED integration stays for households without a hub stream and should not drive the same controller at the same time.
+
 ## HTTP API
 
 The server documents itself at `/docs` and `/openapi.json` (OpenAPI) when its operator turns them on with `API_DOCS=true`. The compose stack leaves them off. Every route is public, device or account: a hub sends `Authorization: Device <device_id>:<secret>` and a signed-in person sends `Authorization: Bearer <token>`. The server README lists every route with its limits and answers. The main routes:
@@ -141,6 +170,7 @@ The server documents itself at `/docs` and `/openapi.json` (OpenAPI) when its op
 | `POST /api/v1/auth/signup`, `POST /api/v1/auth/signin` | Create an account and sign in |
 | `POST /api/v1/pairing` | A new hub asks for an identity and a pairing code to show |
 | `POST /api/v1/devices/pair` | The owner types the code to claim the hub |
+| `POST /api/v1/devices/{id}/profile-commands` | Send a profile command to the hub over the broker, see [profile commands](#profile-commands) |
 | `POST /api/v1/sessions` | A paired hub stores a practice session and gets it back with a summary |
 | `GET /api/v1/sessions` | List the account's sessions, newest first, in pages of at most 200 |
 | `GET /api/v1/sessions/{id}` | One session with its summary |

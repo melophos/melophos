@@ -308,8 +308,12 @@ def test_an_old_broker_loses_the_wildcard_rule_and_binds_its_existing_logins(bro
     broker_admin.ensure_roles()  # the start-up call
     rules = broker_admin._send([{"command": "getRole", "rolename": "hub"}])[0]["data"]["role"]["acls"]
     assert "melophos/%u/+" not in [r["topic"] for r in rules]
-    assert sorted(r["topic"] for r in rules) == sorted(
-        f"melophos/%u/{k}" for k in ("notes", "session", "status")
+    assert sorted((r["acltype"], r["topic"]) for r in rules) == sorted(
+        [("publishClientSend", f"melophos/%u/{k}") for k in ("notes", "session", "status", "ack")]
+        + [
+            ("subscribePattern", "melophos/%u/cmd/profile"),
+            ("publishClientReceive", "melophos/%u/cmd/profile"),
+        ]
     )
     c, ok = connect(old, password, cid="someone-else")
     stop(c)

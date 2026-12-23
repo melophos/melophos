@@ -11,8 +11,15 @@ The topics and the message bodies are the ones in [protocol.md](../../docs/proto
 | `notes` | Every 250 ms while notes are played, at most 32 events a message | QoS 1 |
 | `session` | When a session ends: 2 minutes without a note, 6 hours or 49 000 events | QoS 1 |
 | `status` | On connect and every 60 seconds | QoS 0, a lost one is replaced by the next |
+| `ack` | Once for each profile command the hub runs or refuses | QoS 0, a lost one shows as an expired command |
 
 `test/data/mqtt_golden.txt` holds one message of each kind. The host test compares the firmware output with it byte for byte and `python test/contract_check.py` feeds the same lines to the server's models. `started_at` is the same in every message of a session. A message with no date is never built: the hub waits for the clock and never invents one.
+
+## Profile commands
+
+The hub subscribes to its own `melophos/<device_id>/cmd/profile` at QoS 0 after every connect, since a clean session forgets it on each drop. `MqttWireClient` takes SUBACK and a QoS 0 PUBLISH of up to 1280 bytes on that topic only. A PUBLISH on any other topic, a retained or QoS 1 one, a larger one or a SUBACK it did not ask for drops the connection like any other broker fault. One command waits at a time. A second that comes before the first is taken is dropped and the server shows it as expired.
+
+`MqttLink` passes each command to the mailbox in `lib/hubcmd` and the main loop runs it with the serial port's own handler so a remote `put` meets the same checks and limits as one typed at the serial port. The reply goes back on `melophos/<device_id>/ack` in the same 110 ms pace as everything else. The framing, the expiry window and the replay rule are in [protocol.md](../../docs/protocol.md#profile-commands) and ADR 13. `test_hubcmd` and `test_mqttwire` cover them on the host.
 
 ## Transport: TLS by default
 
@@ -173,9 +180,10 @@ The queue is in RAM. To keep the last session across a power cut (a learner will
 2. SNTP sets the clock and `started_at` is right to the second.
 3. The broker refuses the hub before it is claimed and accepts it after and a hub un-claimed by its owner stops and pairs again.
 4. A TLS connection to a broker with a certificate from an owner's own authority is accepted and one from another authority, one with the wrong name and one that has expired are each refused.
-4. The pairing flow against the real server.
-5. The broker accepts the device id as its login and refuses another hub's topics.
-6. Pull the network mid-session and confirm the backlog arrives in order and the server skips none of it for its rate limit.
-7. With the network down, play the first session since power-up, let it end (2 minutes without a note) and switch the hub off at the wall. Confirm that after the restart the serial port says `outbox: restored session` and the session arrives: its newest 1000 events not yet acknowledged and its end message, with any it left out counted in `dropped_events`. Only that saved session survives a power cut. The notes of a session still being played, everything else in the RAM queue and a session that ended within 10 minutes of the last save are lost.
-8. Check heap use over a long session. The network task has a 10 240 byte stack and a TLS connection needs about 50 kB of heap.
-9. Check that the NVS and the outbox partitions are found at boot.
+5. The pairing flow against the real server.
+6. The broker accepts the device id as its login and refuses another hub's topics.
+7. Pull the network mid-session and confirm the backlog arrives in order and the server skips none of it for its rate limit.
+8. With the network down, play the first session since power-up, let it end (2 minutes without a note) and switch the hub off at the wall. Confirm that after the restart the serial port says `outbox: restored session` and the session arrives: its newest 1000 events not yet acknowledged and its end message, with any it left out counted in `dropped_events`. Only that saved session survives a power cut. The notes of a session still being played, everything else in the RAM queue and a session that ended within 10 minutes of the last save are lost.
+9. Check heap use over a long session. The network task has a 10 240 byte stack and a TLS connection needs about 50 kB of heap.
+10. Check that the NVS and the outbox partitions are found at boot.
+11. Send each profile command from the server's route and confirm the reply arrives, a repeat of the same line is ignored and a command sent while the hub has no believed time is refused.

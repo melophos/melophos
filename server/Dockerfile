@@ -6,7 +6,8 @@
 
 FROM scratch AS core
 
-FROM rust:1.100-slim-bookworm@sha256:47145dcd375f5f2a29b245a79009b5a341c6001cf42e9bff5f5e5ab9f4abf16a AS engine
+# the compiler is the one core/rust-toolchain.toml pins. The image then builds the engine CI tests. Both move together
+FROM rust:1.99.1-slim-bookworm@sha256:f2c004e3d2d8b547e8cf7ffbc29205385f4e71d23e53e4e383065db5e9f822cd AS engine
 # python is pinned to the exact versions of this base image's Debian release. When Debian replaces one the build stops
 # here on purpose (the old version is gone from the mirror) and the numbers are moved forward by hand. The packages
 # these depend on are not pinned, only the base image's digest holds them
