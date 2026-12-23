@@ -193,7 +193,8 @@ void test_the_longest_list_fits_in_one_ack() {
     Bench b;
     for (int i = 0; i < 8; i++) {
         std::string json = kGood;
-        char id[40];
+        // room for any int: gcc's format-truncation check fails the -Werror build otherwise
+        char id[48];
         snprintf(id, sizeof id, "long-profile-identifier-%02d-xxxx", i);
         json.replace(json.find("\"mine\""), 6, std::string("\"") + id + "\"");
         json.replace(json.find("My keys"), 7, std::string(64, 'N'));
