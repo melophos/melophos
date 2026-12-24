@@ -21,7 +21,7 @@ MELOPHOS runs on a user's own network: a hub on Wi-Fi, a self-hosted server and 
 
 ## Supported versions
 
-MELOPHOS is in early development. Security fixes land on the latest commit on `main` and go out in the next release. Only the latest release, `v0.2.0`, receives fixes. Earlier releases do not.
+MELOPHOS is in early development. Security fixes land on the latest commit on `main` and go out in the next release. Only the latest release, `v0.2.1`, receives fixes. Earlier releases do not.
 
 Wi-Fi firmware updates are off by default and no production update signing key exists yet, so a hub accepts no update over the network.
 
