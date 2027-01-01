@@ -25,7 +25,7 @@ RUN mkdir /out && if [ -f /src/python/Cargo.toml ]; then \
     fi
 
 # the Python that CI tests (3.12 and 3.14), pinned by digest
-FROM python:3.14.11-slim@sha256:f184ac0582d6fbb935f7398493e0e2dc0a378afb0ee0ce9fe9cf42529e419f76
+FROM python:3.14.11-slim@sha256:6d1ef73b35eb9aa9e2e268517bc82e2e8ec7a74dbac397b46c70b020331084d0
 
 # the time this image was built from, as epoch seconds (CI passes the commit's time). The server refuses to start on a
 # clock that says it is earlier, see app/clock.py

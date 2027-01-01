@@ -52,8 +52,8 @@ jobs:
         id: bindgen
         with:
           path: ~/.cargo/bin/wasm-bindgen
-          key: wasm-bindgen-0.2.130-${{ runner.os }}
-      - run: cargo install wasm-bindgen-cli --version 0.2.130 --locked
+          key: wasm-bindgen-0.2.131-${{ runner.os }}
+      - run: cargo install wasm-bindgen-cli --version 0.2.131 --locked
         if: steps.bindgen.outputs.cache-hit != 'true'
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -96,7 +96,7 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       # maturin is the version server/requirements-engine.lock builds the image's engine with
-      - run: pip install maturin==1.16.0 pytest==9.2.0
+      - run: pip install maturin==1.17.3 pytest==9.2.0
       - run: maturin build --release --locked --manifest-path python/Cargo.toml
       - run: pip install --no-index --find-links target/wheels melophos-core
       - run: pytest -q
@@ -331,8 +331,8 @@ jobs:
         id: bindgen
         with:
           path: ~/.cargo/bin/wasm-bindgen
-          key: wasm-bindgen-0.2.130-${{ runner.os }}
-      - run: cargo install wasm-bindgen-cli --version 0.2.130 --locked
+          key: wasm-bindgen-0.2.131-${{ runner.os }}
+      - run: cargo install wasm-bindgen-cli --version 0.2.131 --locked
         if: steps.bindgen.outputs.cache-hit != 'true'
       - run: npm ci
         working-directory: core/wasm/package
@@ -367,8 +367,8 @@ jobs:
         id: bindgen
         with:
           path: ~/.cargo/bin/wasm-bindgen
-          key: wasm-bindgen-0.2.130-${{ runner.os }}
-      - run: cargo install wasm-bindgen-cli --version 0.2.130 --locked
+          key: wasm-bindgen-0.2.131-${{ runner.os }}
+      - run: cargo install wasm-bindgen-cli --version 0.2.131 --locked
         if: steps.bindgen.outputs.cache-hit != 'true'
       - run: npm ci
         working-directory: core/wasm/package
@@ -399,8 +399,8 @@ jobs:
         id: bindgen
         with:
           path: ~/.cargo/bin/wasm-bindgen
-          key: wasm-bindgen-0.2.130-${{ runner.os }}
-      - run: cargo install wasm-bindgen-cli --version 0.2.130 --locked
+          key: wasm-bindgen-0.2.131-${{ runner.os }}
+      - run: cargo install wasm-bindgen-cli --version 0.2.131 --locked
         if: steps.bindgen.outputs.cache-hit != 'true'
       - run: npm ci
         working-directory: core/wasm/package
